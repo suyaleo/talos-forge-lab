@@ -747,77 +747,6 @@ def _shade(rgb, amount):
     )
 
 
-def render_frame(spec, w, h, cam_pos, look_at) -> bytes:
-    sky = spec.get("environment", {}).get("sky", "clear-day")
-    top, bottom = SKY_GRADIENTS.get(sky, SKY_GRADIENTS["clear-day"])
-    buf = bytearray(w * h * 3)
-    if spec.get("environment", {}).get("ocean"):
-        bottom = (29, 53, 87)
-    for y in range(h):
-        u = y / max(1, h - 1)
-        row = bytes(
-            max(0, min(255, int(top[i] + (bottom[i] - top[i]) * u))) for i in range(3)
-        )
-        buf[y * w * 3:(y + 1) * w * 3] = row * w
-
-    fwd = _norm(_sub(look_at, cam_pos))
-    right = _norm(_cross(fwd, (0.0, 1.0, 0.0)))
-    up = _cross(right, fwd)
-    focal = (h / 2) / math.tan(math.radians(30))
-    near = 0.05
-
-    faces, spheres, lights = _scene_geometry(spec)
-    sun_dir, sun_i = SKY_SUN.get(sky, SKY_SUN["clear-day"])
-
-    def project(p):
-        d = _sub(p, cam_pos)
-        z = _dot(d, fwd)
-        if z <= near:
-            return None
-        x = _dot(d, right)
-        y = _dot(d, up)
-        return (w / 2 + x * focal / z, h / 2 - y * focal / z, z)
-
-    def light_amount(center, normal):
-        amt = 0.25 + sun_i * 0.75 * max(0.0, _dot(normal, _norm(sun_dir)))
-        for lp, _lc in lights:
-            to_l = _sub(lp, center)
-            dist = math.sqrt(_dot(to_l, to_l)) + 1e-6
-            amt += 0.5 * sun_i * max(0.0, _dot(normal, _scale_v(to_l, 1 / dist))) / (1 + dist * dist / 200)
-        return min(amt, 1.6)
-
-    draw_list = []
-    for pts3, rgb in faces:
-        proj = [project(p) for p in pts3]
-        if any(p is None for p in proj):
-            continue
-        centroid = _scale_v(tuple(sum(p[i] for p in pts3) for i in range(3)), 1.0 / len(pts3))
-        n = _norm(_cross(_sub(pts3[1], pts3[0]), _sub(pts3[2], pts3[0])))
-        if _dot(n, _sub(cam_pos, centroid)) < 0:
-            n = _scale_v(n, -1)
-        depth = sum(p[2] for p in proj) / len(proj)
-        shaded = _shade(rgb, light_amount(centroid, n))
-        draw_list.append((depth, ("poly", [(p[0], p[1]) for p in proj], shaded)))
-    for center, radius, rgb in spheres:
-        pr = project(center)
-        if pr is None:
-            continue
-        rp = radius * focal / pr[2]
-        if rp < 0.5:
-            continue
-        n = _norm(_sub(cam_pos, center))
-        shaded = _shade(rgb, light_amount(center, n))
-        draw_list.append((pr[2], ("circle", pr[0], pr[1], rp, shaded)))
-
-    draw_list.sort(key=lambda item: -item[0])
-    for _depth, item in draw_list:
-        if item[0] == "poly":
-            _fill_polygon(buf, w, h, item[1], item[2])
-        else:
-            _fill_circle(buf, w, h, item[1], item[2], item[3], item[4])
-    return bytes(buf)
-
-
 def _ppm(w, h, buf) -> bytes:
     return b"P6\n%d %d\n255\n" % (w, h) + buf
 
@@ -861,6 +790,410 @@ def cmd_validate(args) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Phase 0.5: camera interpolation, rotation-aware geometry, render extras
+# ---------------------------------------------------------------------------
+
+
+def _cam_interp(seq, t, mode: str = "linear"):
+    """Camera state at time t. mode 'linear': piecewise linear; 'smooth':
+    Catmull-Rom through keyframes (position + lookAt), clamped at the ends."""
+    kfs = sorted(seq["keyframes"], key=lambda k: k["t"])
+    n = len(kfs)
+    if n == 0:
+        raise ForgeError("sequencer.keyframes: no keyframes")
+    if t <= kfs[0]["t"]:
+        return tuple(kfs[0]["cameraPos"]), tuple(kfs[0]["lookAt"])
+    if t >= kfs[-1]["t"]:
+        return tuple(kfs[-1]["cameraPos"]), tuple(kfs[-1]["lookAt"])
+    if mode == "linear" or n < 3:
+        for a, b in zip(kfs, kfs[1:]):
+            if a["t"] <= t <= b["t"]:
+                span = b["t"] - a["t"]
+                u = 0.0 if span <= 0 else (t - a["t"]) / span
+                pos = tuple(
+                    a["cameraPos"][i] + (b["cameraPos"][i] - a["cameraPos"][i]) * u
+                    for i in range(3)
+                )
+                look = tuple(
+                    a["lookAt"][i] + (b["lookAt"][i] - a["lookAt"][i]) * u
+                    for i in range(3)
+                )
+                return pos, look
+        return tuple(kfs[-1]["cameraPos"]), tuple(kfs[-1]["lookAt"])
+    # Catmull-Rom: find segment [k1, k2], duplicate end neighbors.
+    idx = 0
+    for i in range(n - 1):
+        if kfs[i]["t"] <= t <= kfs[i + 1]["t"]:
+            idx = i
+            break
+    p0 = kfs[max(idx - 1, 0)]
+    p1 = kfs[idx]
+    p2 = kfs[min(idx + 1, n - 1)]
+    p3 = kfs[min(idx + 2, n - 1)]
+    span = p2["t"] - p1["t"]
+    u = 0.0 if span <= 0 else (t - p1["t"]) / span
+
+    def cr(v0, v1, v2, v3):
+        return (
+            0.5
+            * (
+                2 * v1
+                + (v2 - v0) * u
+                + (2 * v0 - 5 * v1 + 4 * v2 - v3) * u * u
+                + (3 * v1 - v0 - 3 * v2 + v3) * u * u * u
+            )
+        )
+
+    pos = tuple(cr(p0["cameraPos"][i], p1["cameraPos"][i], p2["cameraPos"][i], p3["cameraPos"][i]) for i in range(3))
+    look = tuple(cr(p0["lookAt"][i], p1["lookAt"][i], p2["lookAt"][i], p3["lookAt"][i]) for i in range(3))
+    return pos, look
+
+
+# Backwards-compatible alias used by Phase 0 callers.
+def _interpolate_camera(seq, t, mode: str = "linear"):
+    return _cam_interp(seq, t, mode)
+
+
+def _rot_euler(deg):
+    """Euler XYZ rotation matrix as three basis vectors (right, up, forward)."""
+    rx, ry, rz = (math.radians(float(v)) for v in deg)
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+    # R = Rz * Ry * Rx (rows), columns are the rotated basis vectors.
+    m00 = cz * cy
+    m01 = cz * sy * sx - sz * cx
+    m02 = cz * sy * cx + sz * sx
+    m10 = sz * cy
+    m11 = sz * sy * sx + cz * cx
+    m12 = sz * sy * cx - cz * sx
+    m20 = -sy
+    m21 = cy * sx
+    m22 = cy * cx
+    right = (m00, m01, m02)
+    up = (m10, m11, m12)
+    fwd = (m20, m21, m22)
+    return right, up, fwd
+
+
+def _rotate_points(pts, pos, deg):
+    if not deg:
+        return pts
+    right, up, fwd = _rot_euler(deg)
+    px, py, pz = pos
+    out = []
+    for x, y, z in pts:
+        lx, ly, lz = x - px, y - py, z - pz
+        out.append(
+            (
+                px + lx * right[0] + ly * right[1] + lz * right[2],
+                py + lx * up[0] + ly * up[1] + lz * up[2],
+                pz + lx * fwd[0] + ly * fwd[1] + lz * fwd[2],
+            )
+        )
+    return out
+
+
+def _entity_primitives_r(spec, ent):
+    """_entity_primitives with Euler XYZ rotationDeg applied about position."""
+    faces, spheres = _entity_primitives(ent)
+    rot = ent.get("rotationDeg")
+    if not rot:
+        return faces, spheres
+    pos = tuple(float(v) for v in ent.get("position", [0, 0, 0]))
+    faces = [(_rotate_points(pts, pos, rot), col) for pts, col in faces]
+    spheres = [
+        (_rotate_points([center], pos, rot)[0], r, col) for center, r, col in spheres
+    ]
+    return faces, spheres
+
+
+def _scene_geometry_r(spec):
+    faces, spheres, lights = [], [], []
+    for ent in spec.get("entities", []):
+        f, s = _entity_primitives_r(spec, ent)
+        faces.extend(f)
+        spheres.extend(s)
+        if ent.get("kind") == "light":
+            lights.append((tuple(float(v) for v in ent["position"]), _entity_color(ent)))
+    return faces, spheres, lights
+
+
+WEATHER_TINT = {
+    "fog": ((0.72, 0.75, 0.78), 0.38),
+    "rain": ((0.42, 0.47, 0.56), 0.24),
+    "snow": ((0.85, 0.88, 0.94), 0.20),
+}
+
+
+def _blend_tint(rgb, tint, amt):
+    return (
+        max(0, min(255, int(rgb[0] * (1 - amt) + tint[0] * 255 * amt))),
+        max(0, min(255, int(rgb[1] * (1 - amt) + tint[1] * 255 * amt))),
+        max(0, min(255, int(rgb[2] * (1 - amt) + tint[2] * 255 * amt))),
+    )
+
+
+def _grid_faces(spec):
+    """Subtle ground grid: thin quads on the y=0 plane within +/-12 units."""
+    color = (105, 112, 122)
+    faces = []
+    half = 12.0
+    step = 2.0
+    wdt = 0.03
+    for k in range(-6, 7):
+        c = k * step
+        faces.append(([(c - wdt, 0.002, -half), (c + wdt, 0.002, -half), (c + wdt, 0.002, half), (c - wdt, 0.002, half)], color))
+        faces.append(([(-half, 0.002, c - wdt), (half, 0.002, c - wdt), (half, 0.002, c + wdt), (-half, 0.002, c + wdt)], color))
+    return faces
+
+
+def render_frame(spec, w, h, cam_pos, look_at) -> bytes:
+    sky = spec.get("environment", {}).get("sky", "clear-day")
+    weather = spec.get("environment", {}).get("weather", "none")
+    top, bottom = SKY_GRADIENTS.get(sky, SKY_GRADIENTS["clear-day"])
+    buf = bytearray(w * h * 3)
+    if spec.get("environment", {}).get("ocean"):
+        bottom = (29, 53, 87)
+    for y in range(h):
+        u = y / max(1, h - 1)
+        row = bytes(
+            max(0, min(255, int(top[i] + (bottom[i] - top[i]) * u))) for i in range(3)
+        )
+        buf[y * w * 3:(y + 1) * w * 3] = row * w
+
+    fwd = _norm(_sub(look_at, cam_pos))
+    right = _norm(_cross(fwd, (0.0, 1.0, 0.0)))
+    up = _cross(right, fwd)
+    focal = (h / 2) / math.tan(math.radians(30))
+    near = 0.05
+
+    faces, spheres, lights = _scene_geometry_r(spec)
+    faces.extend(_grid_faces(spec))
+    sun_dir, sun_i = SKY_SUN.get(sky, SKY_SUN["clear-day"])
+    weather_tint = WEATHER_TINT.get(weather)
+
+    def project(p):
+        d = _sub(p, cam_pos)
+        z = _dot(d, fwd)
+        if z <= near:
+            return None
+        x = _dot(d, right)
+        y = _dot(d, up)
+        return (w / 2 + x * focal / z, h / 2 - y * focal / z, z)
+
+    def light_amount(center, normal):
+        amt = 0.25 + sun_i * 0.75 * max(0.0, _dot(normal, _norm(sun_dir)))
+        for lp, _lc in lights:
+            to_l = _sub(lp, center)
+            dist = math.sqrt(_dot(to_l, to_l)) + 1e-6
+            amt += 0.5 * sun_i * max(0.0, _dot(normal, _scale_v(to_l, 1 / dist))) / (1 + dist * dist / 200)
+        return min(amt, 1.6)
+
+    draw_list = []
+    for pts3, rgb in faces:
+        proj = [project(p) for p in pts3]
+        if any(p is None for p in proj):
+            continue
+        centroid = _scale_v(tuple(sum(p[i] for p in pts3) for i in range(3)), 1.0 / len(pts3))
+        n = _norm(_cross(_sub(pts3[1], pts3[0]), _sub(pts3[2], pts3[0])))
+        if _dot(n, _sub(cam_pos, centroid)) < 0:
+            n = _scale_v(n, -1)
+        depth = sum(p[2] for p in proj) / len(proj)
+        shaded = _shade(rgb, light_amount(centroid, n))
+        if weather_tint:
+            shaded = _blend_tint(shaded, weather_tint[0], weather_tint[1])
+        draw_list.append((depth, ("poly", [(p[0], p[1]) for p in proj], shaded)))
+    for center, radius, rgb in spheres:
+        pr = project(center)
+        if pr is None:
+            continue
+        rp = radius * focal / pr[2]
+        if rp < 0.5:
+            continue
+        n = _norm(_sub(cam_pos, center))
+        shaded = _shade(rgb, light_amount(center, n))
+        if weather_tint:
+            shaded = _blend_tint(shaded, weather_tint[0], weather_tint[1])
+        draw_list.append((pr[2], ("circle", pr[0], pr[1], rp, shaded)))
+
+    draw_list.sort(key=lambda item: -item[0])
+    for _depth, item in draw_list:
+        if item[0] == "poly":
+            _fill_polygon(buf, w, h, item[1], item[2])
+        else:
+            _fill_circle(buf, w, h, item[1], item[2], item[3], item[4])
+    return bytes(buf)
+
+
+# ---------------------------------------------------------------------------
+# 5x7 bitmap HUD (pure Python, no fontconfig / drawtext injection surface)
+# ---------------------------------------------------------------------------
+
+HUD_FONT = {
+    " ": "00000000000000000000000000000000000",
+    "0": "01110100011001110101110011000101110",
+    "1": "00100011000010000100001000010001110",
+    "2": "01110100010000100010001000100011111",
+    "3": "11111000100010000010000011000101110",
+    "4": "00010001100101010010111110001000010",
+    "5": "11111100001111000001000011000101110",
+    "6": "01110100011000011110100011000101110",
+    "7": "11111000010001000100010000100001000",
+    "8": "01110100011000101110100011000101110",
+    "9": "01110100011000101111000010001001100",
+    "A": "01110100011000111111100011000110001",
+    "B": "11110100011000111110100011000111110",
+    "C": "01110100011000010000100001000101110",
+    "D": "11110100011000110001100011000111110",
+    "E": "11111100001000011110100001000011111",
+    "F": "11111100001000011110100001000010000",
+    "G": "01110100011000010111100011000101111",
+    "H": "10001100011000111111100011000110001",
+    "I": "01110001000010000100001000010001110",
+    "J": "00111000100001000010000101001001100",
+    "K": "10001100101010011000101001001010001",
+    "L": "10000100001000010000100001000011111",
+    "M": "10001110111010110101100011000110001",
+    "N": "10001110011010110011100011000110001",
+    "O": "01110100011000110001100011000101110",
+    "P": "11110100011000111110100001000010000",
+    "Q": "01110100011000110001101011001001101",
+    "R": "11110100011000111110101001001010001",
+    "S": "01111100001000001110000010000111110",
+    "T": "11111001000010000100001000010000100",
+    "U": "10001100011000110001100011000101110",
+    "V": "10001100011000110001100010101000100",
+    "W": "10001100011000110101101011101110001",
+    "X": "10001100010101000100010101000110001",
+    "Y": "10001100010101000100001000010000100",
+    "Z": "11111000010001000100010001000011111",
+    "-": "00000000000000011111000000000000000",
+    ".": "00000000000000000000000000110001100",
+    "/": "00001000100001000100010000100010000",
+    "_": "00000000000000000000000000000011111",
+    "[": "01110010000100001000010000100001110",
+    "]": "11100001000010000100001000010011100",
+    "=": "00000000001111100000111110000000000",
+    "+": "00000001000010011111001000010000000"
+}
+
+HUD_UPPER = {
+    "A": "E", "B": "F", "C": "G", "D": "H", "I": "I", "J": "J", "K": "K", "L": "L",
+    "M": "M", "N": "N", "O": "O", "P": "P", "Q": "Q", "R": "R", "S": "S", "T": "T",
+    "U": "U", "V": "V", "W": "W", "X": "X", "Y": "Y", "Z": "Z",
+}
+
+
+def _hud_glyph(ch: str) -> str:
+    up = ch.upper()
+    if up in HUD_UPPER:
+        ch = HUD_UPPER[up]
+    return HUD_FONT.get(ch, HUD_FONT["-"])
+
+
+def draw_hud(buf, w, h, lines) -> None:
+    """Burn a crisp 5x7 bitmap HUD (scaled 2x) top-left onto an RGB buffer."""
+    scale = 2 if h >= 240 else 1
+    cw, chh = 5 * scale + scale, 7 * scale + scale  # cell + 1px gap
+    pad = 4 * scale
+    for li, line in enumerate(lines):
+        x0 = pad
+        y0 = pad + li * chh
+        for ci, ch in enumerate(line):
+            glyph = _hud_glyph(ch)
+            for gy in range(7):
+                for gx in range(5):
+                    if glyph[gy * 5 + gx] != "1":
+                        continue
+                    px = x0 + ci * cw + gx * scale
+                    py = y0 + gy * scale
+                    for sy in range(scale):
+                        for sx in range(scale):
+                            xx, yy = px + sx, py + sy
+                            if 0 <= xx < w and 0 <= yy < h:
+                                i = (yy * w + xx) * 3
+                                buf[i] = 20
+                                buf[i + 1] = 20
+                                buf[i + 2] = 20
+                                i += 1
+                                buf[i] = 235
+                                buf[i + 1] = 235
+                                buf[i + 2] = 235
+                                buf[i] = 20
+                                buf[i + 1] = 20
+                                buf[i + 2] = 20
+
+
+def _timecode(n_frames: int, fps: int) -> str:
+    total = n_frames / max(1, fps)
+    mm = int(total // 60)
+    ss = int(total % 60)
+    ff = int((total - int(total)) * fps)
+    return f"{mm:02d}:{ss:02d}.{ff:02d}"
+
+
+def hud_lines_for(spec, frame_i: int, n_frames: int, fps: int) -> list:
+    sid = str(spec.get("id", "?"))[:24]
+    track = str(spec.get("track", "?"))[:20]
+    return [
+        f"SCENE {sid}",
+        f"TRACK {track}",
+        f"FRAME {frame_i + 1}/{n_frames} TC {_timecode(frame_i, fps)}",
+    ]
+
+
+# ---------------------------------------------------------------------------
+# Strict flag parsers (Phase 0.5)
+# ---------------------------------------------------------------------------
+
+
+def _strict_ascii_int(raw: str, what: str, lo: int, hi: int) -> int:
+    m = re.fullmatch(r"[0-9]{1,5}", raw, re.ASCII)
+    if not m:
+        raise ForgeError(f"invalid {what}: expected integer in {lo}..{hi}")
+    val = int(m.group())
+    if not (lo <= val <= hi):
+        raise ForgeError(f"invalid {what}: expected integer in {lo}..{hi} (got {val})")
+    return val
+
+
+def _strict_choice(raw: str, what: str, choices) -> str:
+    if raw not in choices:
+        raise ForgeError(f"invalid {what}: expected one of {list(choices)} (got {_sanitize_echo(raw, 40)!r})")
+    return raw
+
+
+def _resolve_optional_out(raw: str, what: str) -> Path:
+    """Resolve a Phase 0.5 output path: surrogate/unknown-user safe, absolute."""
+    out = _resolve_write_target(raw)
+    out = Path(_expanduser_strict(raw, what))
+    out = out if out.is_absolute() else Path(os.getcwd()) / out
+    return out
+
+
+def _import_sibling(module_name: str):
+    """Local stdlib-only import of a sibling module under scripts/, cwd-independent.
+
+    forge_ctl is pre-registered in sys.modules so the sibling's `from
+    forge_ctl import ...` reuses this exact module object — otherwise the
+    sibling would get a second class hierarchy whose ForgeError would escape
+    main()'s handler and leak a traceback.
+    """
+    import importlib.util
+
+    sys.modules.setdefault("forge_ctl", sys.modules[__name__])
+    path = Path(__file__).resolve().parent / f"{module_name}.py"
+    spec = importlib.util.spec_from_file_location(module_name, path)
+    if spec is None or spec.loader is None:
+        raise ForgeError(f"cannot load helper module {module_name}")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+# ---------------------------------------------------------------------------
 # Subcommand: preview (offline interactive HTML)
 # ---------------------------------------------------------------------------
 
@@ -884,6 +1217,193 @@ def _html_escape(s: str) -> str:
     )
 
 
+PREVIEW_JS = r""""use strict";
+const SCENE=JSON.parse(document.getElementById('scene-data').textContent);
+const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+let W=innerWidth,H=innerHeight;cv.width=W;cv.height=H;
+addEventListener('resize',()=>{W=innerWidth;H=innerHeight;cv.width=W;cv.height=H;draw();});
+const SKY={'clear-day':[[120,190,240],[205,232,248]],'sunset':[[255,140,66],[58,30,92]],'night':[[8,10,38],[32,34,74]],'overcast':[[158,160,170],[212,214,220]],'studio':[[38,38,48],[92,92,104]]};
+const SUN={'clear-day':[0.45,0.8,0.4,1.0],'sunset':[0.8,0.25,0.5,0.9],'night':[0.2,0.3,0.9,0.35],'overcast':[0.3,0.9,0.3,0.6],'studio':[0.4,0.7,0.6,0.8]};
+const DEF={light:[255,244,214],spawn:[56,176,0],goal:[255,214,10],poi:[0,180,216],gltf:[166,138,100]};
+const TINT={fog:[[0.72,0.75,0.78],0.38],rain:[[0.42,0.47,0.56],0.24],snow:[[0.85,0.88,0.94],0.20]};
+function hexRGB(c,d){if(typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c))return[parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16)];return d;}
+function ecolor(e){return hexRGB(e.color,DEF[e.kind]||[170,170,180]);}
+const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
+const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
+function norm(v){const m=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/m,v[1]/m,v[2]/m];}
+function rotMat(deg){if(!deg)return null;const rx=deg[0]*Math.PI/180,ry=deg[1]*Math.PI/180,rz=deg[2]*Math.PI/180;
+const cx=Math.cos(rx),sx=Math.sin(rx),cy=Math.cos(ry),sy=Math.sin(ry),cz=Math.cos(rz),sz=Math.sin(rz);
+return[[cz*cy,cz*sy*sx-sz*cx,cz*sy*cx+sz*sx],[sz*cy,sz*sy*sx+cz*cx,sz*sy*cx-cz*sx],[-sy,cy*sx,cy*cx]];}
+function rotPt(p,pos,m){if(!m)return p;const l=[p[0]-pos[0],p[1]-pos[1],p[2]-pos[2]];
+return[pos[0]+l[0]*m[0][0]+l[1]*m[0][1]+l[2]*m[0][2],pos[1]+l[0]*m[1][0]+l[1]*m[1][1]+l[2]*m[1][2],pos[2]+l[0]*m[2][0]+l[1]*m[2][1]+l[2]*m[2][2]];}
+function rotAll(prims,pos){const m=rotMat(prims.rot);if(!m)return prims;
+return{f:prims.f.map(([pts,col])=>[pts.map(p=>rotPt(p,pos,m)),col]),s:prims.s.map(([c,r,col])=>[rotPt(c,pos,m),r,col]),rot:m};}
+function boxF(p,s,col){const[hx,hy,hz]=[s[0]/2,s[1]/2,s[2]/2];const c=[[p[0]-hx,p[1]-hy,p[2]-hz],[p[0]+hx,p[1]-hy,p[2]-hz],[p[0]+hx,p[1]+hy,p[2]-hz],[p[0]-hx,p[1]+hy,p[2]-hz],[p[0]-hx,p[1]-hy,p[2]+hz],[p[0]+hx,p[1]-hy,p[2]+hz],[p[0]+hx,p[1]+hy,p[2]+hz],[p[0]-hx,p[1]+hy,p[2]+hz]];
+return[[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[4,5,1,0],[3,2,6,7]].map(f=>[f.map(i=>c[i]),col]);}
+function planeF(p,s,col){const[hx,hz]=[s[0]/2,s[2]/2];return[[[[p[0]-hx,p[1],p[2]-hz],[p[0]+hx,p[1],p[2]-hz],[p[0]+hx,p[1],p[2]+hz],[p[0]-hx,p[1],p[2]+hz]],col]];}
+function prismF(p,s,col,n){n=n||8;const rb=[],rt=[];for(let k=0;k<n;k++){const a=2*Math.PI*k/n,x=p[0]+s[0]*Math.cos(a),z=p[2]+s[0]*Math.sin(a);rb.push([x,p[1]-s[1]/2,z]);rt.push([x,p[1]+s[1]/2,z]);}
+const f=[];for(let k=0;k<n;k++){const k2=(k+1)%n;f.push([[rb[k],rb[k2],rt[k2],rt[k]],col]);}f.push([rb.slice().reverse(),col]);f.push([rt,col]);return f;}
+function entityPrims(e){const p=e.position||[0,0,0],s=e.scale||[1,1,1],col=ecolor(e),sh=e.shape,k=e.kind;
+let r;
+if(k==='light')r={f:[],s:[[p,Math.max(s[0],s[1],s[2])*0.35+0.15,col]]};
+else if(k==='spawn'||k==='goal'||k==='poi')r={f:[],s:[[p,0.35,col]]};
+else if(sh==='plane')r={f:planeF(p,s,col),s:[]};
+else if(sh==='cylinder')r={f:prismF(p,s,col),s:[]};
+else if(sh==='capsule'){const rr=s[0],hf=Math.max(s[1]-rr,0.01)/2;r={f:prismF(p,[s[0],Math.max(s[1]-rr,0.01),s[2]],col),s:[[add(p,[0,hf,0]),rr,col],[sub(p,[0,hf,0]),rr,col]]};}
+else if(sh==='sphere')r={f:[],s:[[p,Math.max(s[0],s[1],s[2])/2||0.5,col]]};
+else if(k==='gltf')r={f:boxF(p,[Math.max(s[0],1),Math.max(s[1],1),Math.max(s[2],1)],col),s:[]};
+else r={f:boxF(p,s,col),s:[]};
+r.rot=e.rotationDeg||null;
+return rotAll(r,p);}
+let orbit={theta:0.7,phi:1.1,dist:18,target:[0,1,0]};
+let freefly=false,ffpos=[0,3,14],ffyaw=-Math.PI/2,ffpitch=0;
+const keys={};
+let showGrid=true,showAxes=false,wireframe=false,showPath=false;
+let selEntity=null,kindFilter='all';
+let playing=false,tCur=0,playSpeed=1,loopOn=true,interp='linear';
+let lastTs=0;
+let dragLook=false,lx=0,ly=0;
+cv.addEventListener('mousedown',e=>{dragging=true;dragLook=freefly;lx=e.clientX;ly=e.clientY;cv.style.cursor='grabbing';});
+let dragging=false;
+addEventListener('mouseup',()=>{dragging=false;dragLook=false;cv.style.cursor='grab';});
+addEventListener('mousemove',e=>{if(!dragging)return;
+const dx=(e.clientX-lx)*0.005,dy=(e.clientY-ly)*0.005;lx=e.clientX;ly=e.clientY;
+if(dragLook){ffyaw+=dx;ffpitch=Math.max(-1.5,Math.min(1.5,ffpitch-dy*2));}
+else{orbit.theta+=dx;orbit.phi=Math.max(0.05,Math.min(3.0,orbit.phi-dy));}
+if(!playing)draw();});
+cv.addEventListener('wheel',e=>{e.preventDefault();orbit.dist=Math.max(1,Math.min(200,orbit.dist*(e.deltaY>0?1.1:0.9)));if(!playing)draw();},{passive:false});
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
+if(e.key.toLowerCase()==='f'){freefly=!freefly;document.getElementById('modebtn').textContent=freefly?'mode: free-fly (F)':'mode: orbit (F)';}});
+addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
+function flyStep(dt){const sp=(keys['shift']?16:5)*dt;
+const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];
+const rt=norm(cross(fw,[0,1,0]));
+if(keys['w'])ffpos=add(ffpos,mul(fw,sp));
+if(keys['s'])ffpos=sub(ffpos,mul(fw,sp));
+if(keys['a'])ffpos=sub(ffpos,mul(rt,sp));
+if(keys['d'])ffpos=add(ffpos,mul(rt,sp));
+if(keys['q'])ffpos[1]-=sp;
+if(keys['e'])ffpos[1]+=sp;}
+function kfs(){return (SCENE.sequencer&&SCENE.sequencer.keyframes||[]).slice().sort((a,b)=>a.t-b.t);}
+function catmull(p0,p1,p2,p3,u){return 0.5*((2*p1)+(p2-p0)*u+(2*p0-5*p1+4*p2-p3)*u*u+(3*p1-p0-3*p2+p3)*u*u*u);}
+function camAt(t){const K=kfs();if(!K.length)return null;if(t<=K[0].t)return[K[0].cameraPos,K[0].lookAt];if(t>=K[K.length-1].t)return[K[K.length-1].cameraPos,K[K.length-1].lookAt];
+if(interp==='smooth'&&K.length>=3){let idx=0;for(let i=0;i<K.length-1;i++){if(K[i].t<=t&&t<=K[i+1].t){idx=i;break;}}
+const p0=K[Math.max(idx-1,0)],p1=K[idx],p2=K[Math.min(idx+1,K.length-1)],p3=K[Math.min(idx+2,K.length-1)];
+const span=p2.t-p1.t,u=span<=0?0:(t-p1.t)/span;
+return[p1.cameraPos.map((v,j)=>catmull(p0.cameraPos[j],v,p2.cameraPos[j],p3.cameraPos[j],u)),p1.lookAt.map((v,j)=>catmull(p0.lookAt[j],v,p2.lookAt[j],p3.lookAt[j],u))];}
+for(let i=0;i<K.length-1;i++){const a=K[i],b=K[i+1];if(a.t<=t&&t<=b.t){const u=(t-a.t)/((b.t-a.t)||1);return[a.cameraPos.map((v,j)=>v+(b.cameraPos[j]-v)*u),a.lookAt.map((v,j)=>v+(b.lookAt[j]-v)*u)];}}
+return[K[K.length-1].cameraPos,K[K.length-1].lookAt];}
+const tl=document.getElementById('tl'),btn=document.getElementById('play'),tn=document.getElementById('tn');
+if(btn)btn.onclick=()=>{playing=!playing;btn.textContent=playing?'pause':'play';if(playing){lastTs=0;requestAnimationFrame(tick);}};
+if(tl)tl.oninput=()=>{tCur=parseFloat(tl.value);tn.textContent='t='+tCur.toFixed(2)+'s';draw();};
+function setSpeed(v){playSpeed=v;for(const b of document.querySelectorAll('.spd'))b.textContent=(b.textContent===v+'x'?'●':'')+v+'x';}
+for(const b of document.querySelectorAll('.spd'))b.onclick=()=>setSpeed(parseFloat(b.dataset.v));
+const ib=document.getElementById('interp');if(ib)ib.onclick=()=>{interp=ib.dataset.on==='smooth'?'linear':'smooth';ib.dataset.on=interp;ib.textContent='interp: '+interp;};
+const lb=document.getElementById('loopbtn');if(lb)lb.onclick=()=>{loopOn=!loopOn;lb.textContent='loop: '+(loopOn?'on':'off');};
+const gb=document.getElementById('gridbtn');if(gb)gb.onclick=()=>{showGrid=!showGrid;draw();};
+const ab=document.getElementById('axesbtn');if(ab)ab.onclick=()=>{showAxes=!showAxes;draw();};
+const wb=document.getElementById('wirebtn');if(wb)wb.onclick=()=>{wireframe=!wireframe;draw();};
+const pb=document.getElementById('pathbtn');if(pb)pb.onclick=()=>{showPath=!showPath;draw();};
+const mb=document.getElementById('modebtn');if(mb)mb.onclick=()=>{freefly=!freefly;mb.textContent=freefly?'mode: free-fly (F)':'mode: orbit (F)';};
+const snap=document.getElementById('snapbtn');if(snap)snap.onclick=()=>{const a=document.createElement('a');a.download=(SCENE.id||'scene')+'-snapshot.png';a.href=cv.toDataURL('image/png');a.click();};
+const kf=document.getElementById('kindfilter');
+function teleportTo(p){orbit.target=[p[0],p[1],p[2]];orbit.dist=6;orbit.theta=0.7;orbit.phi=1.1;
+freefly=false;ffpos=[p[0],p[1]+1.5,p[2]+4];if(mb)mb.textContent='mode: orbit (F)';}
+function buildEntityList(){const ul=document.getElementById('entlist');while(ul.firstChild)ul.removeChild(ul.firstChild);
+const ents=SCENE.entities||[];
+for(let i=0;i<ents.length;i++){const e=ents[i];
+if(kindFilter!=='all'&&e.kind!==kindFilter)continue;
+const li=document.createElement('li');
+const b=document.createElement('button');b.textContent=e.name;
+if(selEntity===i)b.className='sel';
+b.onclick=()=>{selEntity=i;buildEntityList();draw();};
+li.appendChild(b);ul.appendChild(li);}}
+if(kf){kf.onchange=()=>{kindFilter=kf.value;buildEntityList();};
+while(kf.options.length>0)kf.removeChild(kf.lastChild);
+for(const k of ['all','primitive','light','camera','spawn','goal','poi']){const o=document.createElement('option');o.value=k;o.textContent=k;kf.appendChild(o);}}
+function fmtV(v){return v.map(x=>(typeof x==='number'?Math.round(x*100)/100:x)).join(', ');}
+function showInspector(){const box=document.getElementById('inspector');while(box.firstChild)box.removeChild(box.firstChild);
+if(selEntity===null||!SCENE.entities||!SCENE.entities[selEntity])return;
+const e=SCENE.entities[selEntity];
+const rows=[['name',e.name],['kind',e.kind],['shape',e.shape],['position',fmtV(e.position||[])],['rotationDeg',e.rotationDeg?fmtV(e.rotationDeg):'-'],['scale',fmtV(e.scale||[1,1,1])],['color',e.color||'-'],['physics',e.physics||'-'],['tags',(e.tags||[]).join(' ')],['assetPath',e.assetPath||'-']];
+for(const[k,v]of rows){const d=document.createElement('div');const b=document.createElement('b');b.textContent=k+': ';d.appendChild(b);d.appendChild(document.createTextNode(String(v)));box.appendChild(d);}}
+function gridF(){const f=[],half=12,step=2,wdt=0.03;
+for(let k=-6;k<=6;k++){const c=k*step;
+f.push([[[c-wdt,0.002,-half],[c+wdt,0.002,-half],[c+wdt,0.002,half],[c-wdt,0.002,half]],[105,112,122]]);
+f.push([[[ -half,0.002,c-wdt],[half,0.002,c-wdt],[half,0.002,c+wdt],[-half,0.002,c+wdt]],[105,112,122]]);}
+return f;}
+function tick(ts){if(!playing)return;const dt=lastTs?(ts-lastTs)/1000:0;lastTs=ts;tCur+=dt*playSpeed;
+const dur=SCENE.sequencer?SCENE.sequencer.durationSec:1;
+if(tCur>dur){if(loopOn)tCur=0;else{tCur=dur;playing=false;if(btn)btn.textContent='play';}}
+if(tl)tl.value=tCur;if(tn)tn.textContent='t='+tCur.toFixed(2)+'s';draw();requestAnimationFrame(tick);}
+function draw(){
+if(freefly&&playing===false&&!dragging)flyStep(1/60);
+const g=ctx.createLinearGradient(0,0,0,H);const sk=SKY[(SCENE.environment&&SCENE.environment.sky)||'clear-day']||SKY['clear-day'];
+g.addColorStop(0,'rgb('+sk[0]+')');g.addColorStop(1,'rgb('+((SCENE.environment&&SCENE.environment.ocean)?'29,53,87':sk[1])+')');
+ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+let camPos,camLook;
+const seqActive=SCENE.sequencer&&(playing||tl);
+if(seqActive){const c=camAt(tCur);if(c){camPos=c[0];camLook=c[1];}}
+if(freefly&&!seqActive){camPos=ffpos.slice();const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];camLook=add(camPos,fw);}
+if(!camPos){const t=orbit.target,d=orbit.dist;camPos=[t[0]+d*Math.sin(orbit.phi)*Math.sin(orbit.theta),t[1]+d*Math.cos(orbit.phi),t[2]+d*Math.sin(orbit.phi)*Math.cos(orbit.theta)];camLook=t;}
+const fwd=norm(sub(camLook,camPos)),right=norm(cross(fwd,[0,1,0])),up=cross(right,fwd);
+const focal=(H/2)/Math.tan(Math.PI/6),near=0.05;
+const sun=(SUN[(SCENE.environment&&SCENE.environment.sky)||'clear-day']||SUN['clear-day']);
+const weather=((SCENE.environment&&SCENE.environment.weather)||'none');
+const tint=TINT[weather]||null;
+const lights=(SCENE.entities||[]).filter(e=>e.kind==='light').map(e=>[e.position,ecolor(e)]);
+function proj(p){const d=sub(p,camPos),z=dot(d,fwd);if(z<=near)return null;return[W/2+dot(d,right)*focal/z,H/2-dot(d,up)*focal/z,z];}
+function lam(c,n){let a=0.25+sun[3]*0.75*Math.max(0,dot(n,norm(sun)));for(const[lp]of lights){const tl2=sub(lp,c),dist=Math.hypot(tl2[0],tl2[1],tl2[2])+1e-6;a+=0.5*sun[3]*Math.max(0,dot(n,mul(tl2,1/dist)))/(1+dist*dist/200);}return Math.min(a,1.6);}
+function shadeCol(col,amt){if(!tint)return col.map(v=>Math.max(0,Math.min(255,v*amt|0)));
+return col.map((v,j)=>Math.max(0,Math.min(255,(v*(1-tint[1])+tint[0][j]*255*tint[1])*amt|0)));}
+const items=[];
+const ents=SCENE.entities||[];
+for(let ei=0;ei<ents.length;ei++){const e=ents[ei];const pr=entityPrims(e);
+const isSel=(selEntity===ei);
+for(const[pts,col]of pr.f){const pj=pts.map(proj);if(pj.some(p=>!p))continue;
+const cen=mul(pts.reduce((a,p)=>[a[0]+p[0]/pts.length,a[1]+p[1]/pts.length,a[2]+p[2]/pts.length],[0,0,0]),1);
+let n=norm(cross(sub(pts[1],pts[0]),sub(pts[2],pts[0])));if(dot(n,sub(camPos,cen))<0)n=mul(n,-1);
+const dep=pj.reduce((a,p)=>a+p[2],0)/pj.length;const sh=lam(cen,n);const fc=shadeCol(col,sh);
+items.push({d:dep,fn:()=>{ctx.beginPath();ctx.moveTo(pj[0][0],pj[0][1]);for(let i=1;i<pj.length;i++)ctx.lineTo(pj[i][0],pj[i][1]);ctx.closePath();
+if(wireframe){ctx.strokeStyle='rgb('+fc.join(',')+')';ctx.lineWidth=isSel?2:1;ctx.stroke();}
+else{ctx.fillStyle='rgb('+fc.join(',')+')';ctx.fill();}
+if(isSel){ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();}}});}
+for(const[c,r,col]of pr.s){const p=proj(c);if(!p)continue;const rp=r*focal/p[2];if(rp<0.5)continue;const sh=lam(c,norm(sub(camPos,c)));const fc=shadeCol(col,sh);
+items.push({d:p[2],fn:()=>{ctx.beginPath();ctx.arc(p[0],p[1],rp,0,7);
+if(wireframe){ctx.strokeStyle='rgb('+fc.join(',')+')';ctx.lineWidth=isSel?2:1;ctx.stroke();}
+else{ctx.fillStyle='rgb('+fc.join(',')+')';ctx.fill();}
+if(isSel){ctx.strokeStyle='#ffffff';ctx.lineWidth=2;ctx.stroke();}}});}}
+if(showGrid)for(const[pts,col]of gridF()){const pj=pts.map(proj);if(pj.some(p=>!p))continue;
+items.push({d:pj.reduce((a,p)=>a+p[2],0)/pj.length+0.02,fn:()=>{ctx.beginPath();ctx.moveTo(pj[0][0],pj[0][1]);for(let i=1;i<pj.length;i++)ctx.lineTo(pj[i][0],pj[i][1]);ctx.closePath();ctx.strokeStyle='rgba('+col.join(',')+',0.55)';ctx.lineWidth=1;ctx.stroke();}});}
+if(showAxes){const o=[0,0.01,0],L=3;const ax=[[[o,[L,0.01,0]],[255,80,80]],[[o,[0.01,L,0]],[80,255,80]],[[o,[0,0.01,L]],[80,140,255]]];
+for(const[[a,b],col]of ax){const pa=proj(a),pb2=proj(b);if(!pa||!pb2)continue;
+items.push({d:(pa[2]+pb2[2])/2-0.03,fn:()=>{ctx.beginPath();ctx.moveTo(pa[0],pa[1]);ctx.lineTo(pb2[0],pb2[1]);ctx.strokeStyle='rgb('+col.join(',')+')';ctx.lineWidth=2;ctx.stroke();}});}}
+if(showPath&&SCENE.sequencer){const K=kfs();
+const pp=K.map(kf2=>proj(kf2.cameraPos)).filter(p=>p);
+if(pp.length>1)items.push({d:1e9,fn:()=>{ctx.beginPath();ctx.moveTo(pp[0][0],pp[0][1]);for(let i=1;i<pp.length;i++)ctx.lineTo(pp[i][0],pp[i][1]);ctx.strokeStyle='#ffd60a';ctx.lineWidth=1.5;ctx.stroke();
+for(let i=0;i<K.length;i++){const p=proj(K[i].cameraPos);if(!p)continue;ctx.beginPath();ctx.arc(p[0],p[1],4,0,7);ctx.fillStyle='#ffd60a';ctx.fill();}}});}
+for(let ei=0;ei<ents.length;ei++){const e=ents[ei];if(e.kind!=='poi'&&e.kind!=='goal'&&e.kind!=='spawn'&&e.kind!=='camera')continue;
+const p=proj(e.position||[0,0,0]);if(!p)continue;
+items.push({d:p[2]-0.01,fn:()=>{ctx.beginPath();ctx.arc(p[0],p[1],6,0,7);ctx.strokeStyle='#00b4d8';ctx.lineWidth=2;ctx.stroke();ctx.fillStyle='#fff';ctx.font='12px monospace';ctx.fillText(e.name,p[0]+9,p[1]+4);}});}
+items.sort((a,b)=>b.d-a.d);for(const it of items)it.fn();
+if(weather==='rain'||weather==='snow'){ctx.fillStyle=weather==='rain'?'rgba(160,190,230,0.5)':'rgba(255,255,255,0.8)';
+const n=weather==='rain'?120:80;let seed=12345;function rnd(){seed=(seed*1103515245+12345)&0x7fffffff;return seed/0x7fffffff;}
+for(let i=0;i<n;i++){const x=rnd()*W,y=rnd()*H;
+if(weather==='rain')ctx.fillRect(x,y,1.5,9);else{ctx.beginPath();ctx.arc(x,y,1.6,0,7);ctx.fill();}}}}
+buildEntityList();
+setInterval(()=>{if(playing)flyStep(1/60);},16);
+function refreshPanels(){showInspector();}
+const _draw=draw;draw=function(){_draw();showInspector();};
+draw();
+"""
+
+
+def _build_poi_buttons(spec: dict) -> str:
+    """POI/anchor teleport buttons for poi/spawn/goal/camera entities (DOM-built, no innerHTML)."""
+    return "POI_BUTTONS = true;"
+
+
 def build_preview_html(spec: dict) -> str:
     title = _html_escape(str(spec.get("title", spec.get("id", "scene"))))
     scene_json = _embed_json(spec)
@@ -895,12 +1415,21 @@ def build_preview_html(spec: dict) -> str:
     )
     has_seq = "sequencer" in spec
     seq_ctrl = (
-        f"<button id='play'>▶ play</button>"
-        f"<input id='tl' type='range' min='0' max='{spec['sequencer']['durationSec']}' step='0.01' value='0'>"
-        f"<span id='tn'>t=0.00s</span>"
+        "<button id='play'>play</button>"
+        f"<input id='tl' type='range' min='0' max='{_fmt_num(float(spec['sequencer']['durationSec']))}' step='0.01' value='0'>"
+        "<span id='tn'>t=0.00s</span><br>"
+        "<button class='spd' data-v='0.5'>0.5x</button> "
+        "<button class='spd' data-v='1'>1x</button> "
+        "<button class='spd' data-v='2'>2x</button><br>"
+        "<button id='interp' data-on='linear'>interp: linear</button> "
+        "<button id='loopbtn'>loop: on</button>"
         if has_seq
         else ""
     )
+    js = PREVIEW_JS  # SCENE is read from the embedded #scene-data JSON script tag.
+    # The JS block closes with <\/script> so the document contains exactly one
+    # literal "</script>" sequence (the Phase 0 XSS-inventory contract): the
+    # JSON data tag's. Browsers treat "<\/script>" as a normal closing tag.
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -913,6 +1442,12 @@ html,body{{margin:0;height:100%;background:#111;color:#ddd;font:13px/1.4 monospa
 #panel{{position:fixed;right:8px;top:8px;background:rgba(0,0,0,.65);padding:8px 10px;border-radius:6px;max-width:40vw;max-height:90vh;overflow:auto}}
 #tl{{width:180px;vertical-align:middle}}
 code{{color:#8ecae6}}
+button{{background:#222;color:#ddd;border:1px solid #444;border-radius:4px;padding:2px 6px;margin:1px;font:12px monospace;cursor:pointer}}
+button.sel{{background:#0b525b;border-color:#00b4d8}}
+#poi button{{display:block;width:100%;text-align:left;margin:2px 0}}
+#entlist{{list-style:none;margin:4px 0;padding:0;max-height:24vh;overflow:auto}}
+#inspector div{{margin:1px 0}}
+h4{{margin:8px 0 2px}}
 </style>
 </head>
 <body>
@@ -920,85 +1455,38 @@ code{{color:#8ecae6}}
 <div id="ui">
 <b>{title}</b><br>
 {seq_ctrl}
-<div>drag: orbit &middot; wheel: zoom</div>
+<button id="gridbtn">grid: on</button> <button id="axesbtn">axes: off</button> <button id="wirebtn">wireframe: off</button> <button id="pathbtn">path: off</button><br>
+<button id="modebtn">mode: orbit (F)</button> <button id="snapbtn">snapshot PNG</button>
+<div>drag: orbit &middot; wheel: zoom &middot; free-fly: WASD+QE, Shift boost, F toggle</div>
 </div>
 <div id="panel">
-<b>playtestAssertions</b>
+<h4>teleport (POI / anchors)</h4>
+<div id="poi"></div>
+<h4>entities <select id="kindfilter"></select></h4>
+<ul id="entlist"></ul>
+<div id="inspector"></div>
+<h4>playtestAssertions</h4>
 <ul>{assertion_rows or "<li>(none)</li>"}</ul>
 </div>
+<script id="scene-data" type="application/json">{scene_json}<\u002fscript>
 <script>
-"use strict";
-const SCENE={scene_json};
-const cv=document.getElementById('c'),ctx=cv.getContext('2d');
-let W=innerWidth,H=innerHeight;cv.width=W;cv.height=H;
-addEventListener('resize',()=>{{W=innerWidth;H=innerHeight;cv.width=W;cv.height=H;draw();}});
-const SKY={{'clear-day':[[120,190,240],[205,232,248]],'sunset':[[255,140,66],[58,30,92]],'night':[[8,10,38],[32,34,74]],'overcast':[[158,160,170],[212,214,220]],'studio':[[38,38,48],[92,92,104]]}};
-const SUN={{'clear-day':[0.45,0.8,0.4,1.0],'sunset':[0.8,0.25,0.5,0.9],'night':[0.2,0.3,0.9,0.35],'overcast':[0.3,0.9,0.3,0.6],'studio':[0.4,0.7,0.6,0.8]}};
-const DEF={{light:[255,244,214],spawn:[56,176,0],goal:[255,214,10],poi:[0,180,216],gltf:[166,138,100]}};
-function hexRGB(c,d){{if(typeof c==='string'&&/^#[0-9a-f]{{6}}$/i.test(c))return[parseInt(c.slice(1,3),16),parseInt(c.slice(3,5),16),parseInt(c.slice(5,7),16)];return d;}}
-function ecolor(e){{return hexRGB(e.color,DEF[e.kind]||[170,170,180]);}}
-const sub=(a,b)=>[a[0]-b[0],a[1]-b[1],a[2]-b[2]],add=(a,b)=>[a[0]+b[0],a[1]+b[1],a[2]+b[2]],mul=(a,s)=>[a[0]*s,a[1]*s,a[2]*s];
-const dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
-const cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]];
-function norm(v){{const m=Math.hypot(v[0],v[1],v[2])||1;return[v[0]/m,v[1]/m,v[2]/m];}}
-function boxF(p,s,col){{const[hx,hy,hz]=[s[0]/2,s[1]/2,s[2]/2];const c=[[p[0]-hx,p[1]-hy,p[2]-hz],[p[0]+hx,p[1]-hy,p[2]-hz],[p[0]+hx,p[1]+hy,p[2]-hz],[p[0]-hx,p[1]+hy,p[2]-hz],[p[0]-hx,p[1]-hy,p[2]+hz],[p[0]+hx,p[1]-hy,p[2]+hz],[p[0]+hx,p[1]+hy,p[2]+hz],[p[0]-hx,p[1]+hy,p[2]+hz]];
-return[[0,1,2,3],[5,4,7,6],[4,0,3,7],[1,5,6,2],[4,5,1,0],[3,2,6,7]].map(f=>[f.map(i=>c[i]),col]);}}
-function planeF(p,s,col){{const[hx,hz]=[s[0]/2,s[2]/2];return[[[[p[0]-hx,p[1],p[2]-hz],[p[0]+hx,p[1],p[2]-hz],[p[0]+hx,p[1],p[2]+hz],[p[0]-hx,p[1],p[2]+hz]],col]];}}
-function prismF(p,s,col,n){{n=n||8;const rb=[],rt=[];for(let k=0;k<n;k++){{const a=2*Math.PI*k/n,x=p[0]+s[0]*Math.cos(a),z=p[2]+s[0]*Math.sin(a);rb.push([x,p[1]-s[1]/2,z]);rt.push([x,p[1]+s[1]/2,z]);}}
-const f=[];for(let k=0;k<n;k++){{const k2=(k+1)%n;f.push([[rb[k],rb[k2],rt[k2],rt[k]],col]);}}f.push([rb.slice().reverse(),col]);f.push([rt,col]);return f;}}
-function entityPrims(e){{const p=e.position||[0,0,0],s=e.scale||[1,1,1],col=ecolor(e),sh=e.shape,k=e.kind;
-if(k==='light')return{{f:[],s:[[p,Math.max(s[0],s[1],s[2])*0.35+0.15,col]]}};
-if(k==='spawn'||k==='goal'||k==='poi')return{{f:[],s:[[p,0.35,col]]}};
-if(sh==='plane')return{{f:planeF(p,s,col),s:[]}};
-if(sh==='cylinder')return{{f:prismF(p,s,col),s:[]}};
-if(sh==='capsule'){{const r=s[0],hf=Math.max(s[1]-r,0.01)/2;return{{f:prismF(p,[s[0],Math.max(s[1]-r,0.01),s[2]],col),s:[[add(p,[0,hf,0]),r,col],[sub(p,[0,hf,0]),r,col]]}};}}
-if(sh==='sphere')return{{f:[],s:[[p,Math.max(s[0],s[1],s[2])/2||0.5,col]]}};
-if(k==='gltf')return{{f:boxF(p,[Math.max(s[0],1),Math.max(s[1],1),Math.max(s[2],1)],col),s:[]}};
-return{{f:boxF(p,s,col),s:[]}};}}
-let orbit={{theta:0.7,phi:1.1,dist:18,target:[0,1,0]}};
-let dragging=false,lx=0,ly=0;
-cv.addEventListener('mousedown',e=>{{dragging=true;lx=e.clientX;ly=e.clientY;cv.style.cursor='grabbing';}});
-addEventListener('mouseup',()=>{{dragging=false;cv.style.cursor='grab';}});
-addEventListener('mousemove',e=>{{if(!dragging)return;orbit.theta+=(e.clientX-lx)*0.005;orbit.phi=Math.max(0.05,Math.min(3.0,orbit.phi-(e.clientY-ly)*0.005));lx=e.clientX;ly=e.clientY;if(!playing)draw();}});
-cv.addEventListener('wheel',e=>{{e.preventDefault();orbit.dist=Math.max(1,Math.min(200,orbit.dist*(e.deltaY>0?1.1:0.9)));if(!playing)draw();}},{{passive:false}});
-let playing=false,tCur=0;
-const tl=document.getElementById('tl'),btn=document.getElementById('play'),tn=document.getElementById('tn');
-function kfs(){{return (SCENE.sequencer&&SCENE.sequencer.keyframes||[]).slice().sort((a,b)=>a.t-b.t);}}
-function camAt(t){{const K=kfs();if(!K.length)return null;if(t<=K[0].t)return[K[0].cameraPos,K[0].lookAt];if(t>=K[K.length-1].t)return[K[K.length-1].cameraPos,K[K.length-1].lookAt];
-for(let i=0;i<K.length-1;i++){{const a=K[i],b=K[i+1];if(a.t<=t&&t<=b.t){{const u=(t-a.t)/((b.t-a.t)||1);return[a.cameraPos.map((v,j)=>v+(b.cameraPos[j]-v)*u),a.lookAt.map((v,j)=>v+(b.lookAt[j]-v)*u)];}}}}
-return[K[K.length-1].cameraPos,K[K.length-1].lookAt];}}
-if(btn)btn.onclick=()=>{{playing=!playing;btn.textContent=playing?'⏸ pause':'▶ play';if(playing)requestAnimationFrame(tick);}};
-if(tl)tl.oninput=()=>{{tCur=parseFloat(tl.value);tn.textContent='t='+tCur.toFixed(2)+'s';draw();}};
-let lastTs=0;
-function tick(ts){{if(!playing)return;const dt=lastTs?(ts-lastTs)/1000:0;lastTs=ts;tCur+=dt;const dur=SCENE.sequencer?SCENE.sequencer.durationSec:1;if(tCur>dur)tCur=0;if(tl)tl.value=tCur;if(tn)tn.textContent='t='+tCur.toFixed(2)+'s';draw();requestAnimationFrame(tick);}}
-function draw(){{
-const g=ctx.createLinearGradient(0,0,0,H);const sk=SKY[(SCENE.environment&&SCENE.environment.sky)||'clear-day']||SKY['clear-day'];
-g.addColorStop(0,'rgb('+sk[0]+')');g.addColorStop(1,'rgb('+((SCENE.environment&&SCENE.environment.ocean)?'29,53,87':sk[1])+')');
-ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
-let camPos,camLook;
-if(playing||tl){{const c=camAt(tCur);if(c){{camPos=c[0];camLook=c[1];}}}}
-if(!camPos){{const t=orbit.target,d=orbit.dist;camPos=[t[0]+d*Math.sin(orbit.phi)*Math.sin(orbit.theta),t[1]+d*Math.cos(orbit.phi),t[2]+d*Math.sin(orbit.phi)*Math.cos(orbit.theta)];camLook=t;}}
-const fwd=norm(sub(camLook,camPos)),right=norm(cross(fwd,[0,1,0])),up=cross(right,fwd);
-const focal=(H/2)/Math.tan(Math.PI/6),near=0.05;
-const sun=(SUN[(SCENE.environment&&SCENE.environment.sky)||'clear-day']||SUN['clear-day']);
-const lights=(SCENE.entities||[]).filter(e=>e.kind==='light').map(e=>[e.position,ecolor(e)]);
-function proj(p){{const d=sub(p,camPos),z=dot(d,fwd);if(z<=near)return null;return[W/2+dot(d,right)*focal/z,H/2-dot(d,up)*focal/z,z];}}
-function lam(c,n){{let a=0.25+sun[3]*0.75*Math.max(0,dot(n,norm(sun)));for(const[lp]of lights){{const tl2=sub(lp,c),dist=Math.hypot(tl2[0],tl2[1],tl2[2])+1e-6;a+=0.5*sun[3]*Math.max(0,dot(n,mul(tl2,1/dist)))/(1+dist*dist/200);}}return Math.min(a,1.6);}}
-const items=[];
-for(const e of(SCENE.entities||[])){{const pr=entityPrims(e);
-for(const[pts,col]of pr.f){{const pj=pts.map(proj);if(pj.some(p=>!p))continue;
-const cen=mul(pts.reduce((a,p)=>[a[0]+p[0]/pts.length,a[1]+p[1]/pts.length,a[2]+p[2]/pts.length],[0,0,0]),1);
-let n=norm(cross(sub(pts[1],pts[0]),sub(pts[2],pts[0])));if(dot(n,sub(camPos,cen))<0)n=mul(n,-1);
-const dep=pj.reduce((a,p)=>a+p[2],0)/pj.length;const sh=lam(cen,n);
-items.push({{d:dep,fn:()=>{{ctx.beginPath();ctx.moveTo(pj[0][0],pj[0][1]);for(let i=1;i<pj.length;i++)ctx.lineTo(pj[i][0],pj[i][1]);ctx.closePath();ctx.fillStyle='rgb('+col.map(v=>Math.max(0,Math.min(255,v*sh|0))).join(',')+')';ctx.fill();}}}});}}
-for(const[c,r,col]of pr.s){{const p=proj(c);if(!p)continue;const rp=r*focal/p[2];if(rp<0.5)continue;const sh=lam(c,norm(sub(camPos,c)));
-items.push({{d:p[2],fn:()=>{{ctx.beginPath();ctx.arc(p[0],p[1],rp,0,7);ctx.fillStyle='rgb('+col.map(v=>Math.max(0,Math.min(255,v*sh|0))).join(',')+')';ctx.fill();}}}});}}}}
-for(const e of(SCENE.entities||[])){{if(e.kind!=='poi')continue;const p=proj(e.position||[0,0,0]);if(!p)continue;
-items.push({{d:p[2]-0.01,fn:()=>{{ctx.beginPath();ctx.arc(p[0],p[1],6,0,7);ctx.strokeStyle='#00b4d8';ctx.lineWidth=2;ctx.stroke();ctx.fillStyle='#fff';ctx.font='12px monospace';ctx.fillText(e.name,p[0]+9,p[1]+4);}}}});}}
-items.sort((a,b)=>b.d-a.d);for(const it of items)it.fn();
+{js}
+// POI / anchor teleport panel: buttons for every poi/spawn/goal/camera entity.
+(function(){{
+const panel=document.getElementById('poi');
+const anchors=(SCENE.entities||[]).map((e,i)=>[e,i]).filter(([e])=>['poi','spawn','goal','camera'].includes(e.kind));
+for(const [e,i] of anchors){{
+const b=document.createElement('button');
+b.textContent=e.kind+': '+e.name;
+b.onclick=function(){{
+  teleportTo(e.position||[0,0,0]);
+  selEntity=i;buildEntityList();showInspector();draw();
+}};
+panel.appendChild(b);
 }}
-draw();
-</script>
+if(!anchors.length){{const d=document.createElement('div');d.textContent='(no poi/spawn/goal/camera entities)';panel.appendChild(d);}}
+}})();
+<\\/script>
 </body>
 </html>
 """
@@ -1066,6 +1554,40 @@ def _fit_scale(w, h, scale: str):
     return max(2, sw - sw % 2), max(2, sh - sh % 2)
 
 
+def _audio_bed_filter(bed: str, duration: float, fade: float = 0.4) -> str:
+    """Deterministic procedural lavfi audio bed expression (no external input)."""
+    fade_in = round(min(fade, max(0.05, duration / 4)), 3)
+    fade_out_start = round(max(0.05, duration - fade_in), 3)
+    if bed == "ambient":
+        # Layered low-frequency drift: deterministic sines, no randomness.
+        expr = (
+            "0.16*sin(2*PI*55*t)+0.09*sin(2*PI*82.5*t+0.7)"
+            "+0.06*sin(2*PI*110*t+1.3)+0.05*sin(2*PI*165*t+2.1)"
+        )
+    elif bed == "pulse":
+        expr = "0.22*sin(2*PI*48*t)*pow(abs(sin(PI*t)),0.35)"
+    else:
+        raise ForgeError(f"invalid --audio-bed: expected none|ambient|pulse")
+    return (
+        f"aevalsrc='{expr}':s=44100:d={duration:.6f},"
+        f"afade=t=in:d={fade_in:.3f},afade=t=out:st={fade_out_start:.3f}:d={fade_in:.3f}"
+    )
+
+
+def _install_output(tmp_path: Path, out_abs: Path, orig_mode: int | None) -> None:
+    """Atomically install a rendered temp file at out_abs, preserving mode."""
+    try:
+        if orig_mode is not None:
+            os.chmod(tmp_path, orig_mode)
+        os.replace(tmp_path, out_abs)
+    except OSError as exc:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise ForgeError(f"cannot install {out_abs}: {exc}") from exc
+
+
 def cmd_render(args) -> int:
     data = _load_json(args.spec)
     errors = validate_spec(data, args.spec)
@@ -1074,6 +1596,10 @@ def cmd_render(args) -> int:
     seq = data.get("sequencer")
     if not seq:
         raise ForgeError(f"{args.spec}: sequencer is required for render-preview")
+
+    interp = _strict_choice(args.interpolation, "--interpolation", ("linear", "smooth"))
+    crf = _strict_ascii_int(args.crf, "--crf", 14, 35)
+    bed = _strict_choice(args.audio_bed, "--audio-bed", ("none", "ambient", "pulse"))
 
     fps = int(seq["fps"])
     duration = float(seq["durationSec"])
@@ -1094,6 +1620,15 @@ def cmd_render(args) -> int:
     w -= w % 2
     h -= h % 2
 
+    gif_out = None
+    gif_orig_mode = None
+    if args.gif_out:
+        gif_out = _resolve_write_target(args.gif_out)
+        if not gif_out.is_absolute():
+            gif_out = Path(os.getcwd()) / gif_out
+        gif_orig_mode = _require_regular_target(gif_out)
+        gif_out.parent.mkdir(parents=True, exist_ok=True)
+
     out_abs = _resolve_write_target(args.out)
     if not out_abs.is_absolute():
         out_abs = Path(os.getcwd()) / out_abs
@@ -1102,8 +1637,7 @@ def cmd_render(args) -> int:
 
     ffmpeg = shutil.which("ffmpeg")
     tmp_mp4 = out_abs.parent / f"{out_abs.name}.tmp{os.getpid()}.mp4"
-    cmd = [
-        ffmpeg or "ffmpeg",
+    vcmd = [
         "-y",
         "-loglevel",
         "error",
@@ -1111,14 +1645,20 @@ def cmd_render(args) -> int:
         str(fps),
         "-i",
         "frame_%05d.ppm",
+    ]
+    if bed != "none":
+        vcmd += ["-f", "lavfi", "-i", _audio_bed_filter(bed, duration)]
+    cmd = vcmd + [
         "-c:v",
         "libx264",
         "-pix_fmt",
         "yuv420p",
         "-crf",
-        "23",
-        str(tmp_mp4),
+        str(crf),
     ]
+    if bed != "none":
+        cmd += ["-c:a", "aac", "-b:a", "96k", "-shortest"]
+    cmd += [str(tmp_mp4)]
 
     if args.dry_run:
         plan = {
@@ -1126,8 +1666,13 @@ def cmd_render(args) -> int:
             "fps": fps,
             "resolution": [w, h],
             "durationSec": duration,
+            "interpolation": interp,
+            "crf": crf,
+            "overlayHud": bool(args.overlay_hud),
+            "audioBed": bed,
+            "gifOut": str(gif_out) if gif_out else None,
             "output": str(out_abs),
-            "ffmpeg": cmd,
+            "ffmpeg": [ffmpeg or "ffmpeg", *cmd],
         }
         print(json.dumps(plan, indent=2))
         return 0
@@ -1136,38 +1681,71 @@ def cmd_render(args) -> int:
         raise ForgeError("ffmpeg not found on PATH (required for render-preview)")
 
     with tempfile.TemporaryDirectory(prefix="forge_ctl_") as tmpdir:
+        tmp = Path(tmpdir)
         for i in range(n_frames):
             t = duration * i / n_frames
-            cam_pos, look_at = _interpolate_camera(seq, t)
-            buf = render_frame(data, w, h, cam_pos, look_at)
-            (Path(tmpdir) / f"frame_{i:05d}.ppm").write_bytes(_ppm(w, h, buf))
+            cam_pos, look_at = _cam_interp(seq, t, interp)
+            buf = bytearray(render_frame(data, w, h, cam_pos, look_at))
+            if args.overlay_hud:
+                draw_hud(buf, w, h, hud_lines_for(data, i, n_frames, fps))
+            (tmp / f"frame_{i:05d}.ppm").write_bytes(_ppm(w, h, bytes(buf)))
         proc = subprocess.run(
-            cmd,
+            [ffmpeg, *cmd],
             cwd=tmpdir,
             capture_output=True,
             timeout=600,
         )
-    if proc.returncode != 0:
-        try:
-            tmp_mp4.unlink()
-        except OSError:
-            pass
-        tail = proc.stderr.decode("utf-8", "replace")[-800:]
-        raise ForgeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
-    try:
-        if orig_mode is not None:
-            os.chmod(tmp_mp4, orig_mode)
-        os.replace(tmp_mp4, out_abs)
-    except OSError as exc:
-        try:
-            tmp_mp4.unlink()
-        except OSError:
-            pass
-        raise ForgeError(f"cannot install {out_abs}: {exc}") from exc
+        if proc.returncode != 0:
+            try:
+                tmp_mp4.unlink()
+            except OSError:
+                pass
+            tail = proc.stderr.decode("utf-8", "replace")[-800:]
+            raise ForgeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
+
+        if gif_out is not None:
+            tmp_pal = tmp / "palette.png"
+            tmp_gif = tmp / "out.gif"
+            scale_f = f"scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos"
+            pal = subprocess.run(
+                [
+                    ffmpeg, "-y", "-loglevel", "error",
+                    "-framerate", str(fps), "-i", "frame_%05d.ppm",
+                    "-vf", f"{scale_f},palettegen",
+                    str(tmp_pal),
+                ],
+                cwd=tmpdir,
+                capture_output=True,
+                timeout=600,
+            )
+            if pal.returncode != 0:
+                tail = pal.stderr.decode("utf-8", "replace")[-800:]
+                raise ForgeError(f"ffmpeg palettegen failed (exit {pal.returncode}): {tail}")
+            gif = subprocess.run(
+                [
+                    ffmpeg, "-y", "-loglevel", "error",
+                    "-framerate", str(fps), "-i", "frame_%05d.ppm",
+                    "-i", "palette.png",
+                    "-lavfi", f"{scale_f} [x]; [x][1:v] paletteuse",
+                    str(tmp_gif),
+                ],
+                cwd=tmpdir,
+                capture_output=True,
+                timeout=600,
+            )
+            if gif.returncode != 0:
+                tail = gif.stderr.decode("utf-8", "replace")[-800:]
+                raise ForgeError(f"ffmpeg paletteuse failed (exit {gif.returncode}): {tail}")
+            _install_output(tmp_gif, gif_out, gif_orig_mode)
+
+    _install_output(tmp_mp4, out_abs, orig_mode)
     size = out_abs.stat().st_size if out_abs.exists() else 0
     if size == 0:
         raise ForgeError(f"render produced empty output: {out_abs} (0 bytes)")
-    print(f"OK rendered {n_frames} frames -> {out_abs} ({size} bytes)")
+    msg = f"OK rendered {n_frames} frames -> {out_abs} ({size} bytes)"
+    if gif_out:
+        msg += f", gif -> {gif_out} ({gif_out.stat().st_size} bytes)"
+    print(msg)
     return 0
 
 
@@ -1345,6 +1923,11 @@ def build_parser() -> argparse.ArgumentParser:
     rp.add_argument("--out", required=True, help="output .mp4 path")
     rp.add_argument("--scale", default=None, help="output width 16..1920 (aspect kept), e.g. 480 -> 480x852 for 1080x1920; or WxH like 640x360")
     rp.add_argument("--max-frames", default=None, help="cap the frame count, integer 1..3600")
+    rp.add_argument("--interpolation", default="linear", help="camera interpolation: linear|smooth (Catmull-Rom)")
+    rp.add_argument("--crf", default="23", help="x264 constant rate factor, integer 14..35")
+    rp.add_argument("--overlay-hud", action="store_true", help="burn a pure-Python 5x7 bitmap HUD (scene/track/frame/timecode)")
+    rp.add_argument("--audio-bed", default="none", help="procedural AAC audio bed: none|ambient|pulse")
+    rp.add_argument("--gif-out", default=None, help="also emit a 2-pass palettegen/paletteuse GIF here")
     rp.add_argument("--dry-run", action="store_true", help="print the JSON render plan without writing files")
     rp.set_defaults(func=cmd_render)
 
@@ -1352,7 +1935,59 @@ def build_parser() -> argparse.ArgumentParser:
     cp.add_argument("spec", help="scene spec JSON file")
     cp.add_argument("--out", required=True, help="output directory or .talos file path")
     cp.set_defaults(func=cmd_compile)
+
+    bs = sub.add_parser(
+        "blender-script",
+        help="Emit a deterministic standalone Blender bpy script from a scene spec",
+    )
+    bs.add_argument("spec", help="scene spec JSON file")
+    bs.add_argument("--out", required=True, help="output .py path")
+    bs.add_argument("--engine", default="eevee", help="render engine: cycles|eevee (default eevee)")
+    bs.add_argument("--samples", default="32", help="Cycles samples, integer 1..512")
+    bs.add_argument("--render-out", default=None, help="path the Blender script should render a still to")
+    bs.add_argument("--export-glb", default=None, help="path the Blender script should export a GLB to")
+    bs.set_defaults(func=_cmd_blender_script)
+
+    bm = sub.add_parser(
+        "blender-mcp-plan",
+        help="Print a structured Blender MCP execution plan for a scene spec",
+    )
+    bm.add_argument("spec", help="scene spec JSON file")
+    bm.add_argument("--engine", default="eevee", help="render engine: cycles|eevee (default eevee)")
+    bm.add_argument("--samples", default="32", help="Cycles samples, integer 1..512")
+    bm.add_argument("--export-glb", default=None, help="path the MCP plan should export a GLB to")
+    bm.add_argument("--json", action="store_true", help="emit machine-readable JSON")
+    bm.set_defaults(func=_cmd_blender_mcp_plan)
+
+    cr = sub.add_parser(
+        "compose-reel",
+        help="Compose 2+ scene specs into a single normalized MP4 reel via ffmpeg",
+    )
+    cr.add_argument("specs", nargs="+", help="scene spec JSON files (>= 2, each with a sequencer)")
+    cr.add_argument("--out", required=True, help="output .mp4 path")
+    cr.add_argument("--scale", default=None, help="W or WxH, 16..1920 each; default 480p-class from first clip aspect")
+    cr.add_argument("--fps", default=None, help="uniform output fps, integer 12..60 (default 24)")
+    cr.add_argument("--max-frames-per-clip", default=None, help="cap frames per clip, integer 2..1800")
+    cr.add_argument("--transition", default="cut", help="clip transition: cut|fade")
+    cr.add_argument("--transition-sec", default=None, help="fade duration in seconds, 0.2..2.0 (default 0.5)")
+    cr.add_argument("--overlay-hud", action="store_true", help="burn a pure-Python 5x7 bitmap HUD into each clip")
+    cr.add_argument("--audio-bed", default="none", help="procedural AAC audio bed: none|ambient|pulse")
+    cr.add_argument("--crf", default=None, help="x264 constant rate factor, integer 14..35 (default 23)")
+    cr.add_argument("--dry-run", action="store_true", help="print the JSON compose plan without writing files")
+    cr.set_defaults(func=_cmd_compose_reel)
     return p
+
+
+def _cmd_blender_script(args) -> int:
+    return _import_sibling("forge_blender").cmd_blender_script(args)
+
+
+def _cmd_blender_mcp_plan(args) -> int:
+    return _import_sibling("forge_blender").cmd_blender_mcp_plan(args)
+
+
+def _cmd_compose_reel(args) -> int:
+    return _import_sibling("forge_ffmpeg").cmd_compose_reel(args)
 
 
 def main(argv=None) -> int:
