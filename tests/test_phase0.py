@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -37,6 +38,10 @@ def out(proc):
     return proc.stdout.decode("utf-8", "replace") + proc.stderr.decode("utf-8", "replace")
 
 
+def err(proc):
+    return proc.stderr.decode("utf-8", "replace")
+
+
 def load_valid_spec():
     with open(SPECS["game-forge"], encoding="utf-8") as fh:
         return json.load(fh)
@@ -48,6 +53,20 @@ def write_spec(tmp: Path, mutate, name="mutant.scene.json"):
     path = tmp / name
     path.write_text(json.dumps(spec, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def expect_rejected(test, mutate, keywords, name="mutant.scene.json"):
+    """validate a mutated spec: exit 1, ERROR: on stderr, no traceback, keyword present."""
+    with tempfile.TemporaryDirectory() as tmp:
+        path = write_spec(Path(tmp), mutate, name)
+        proc = run_cli("validate", str(path))
+    test.assertEqual(proc.returncode, 1, out(proc))
+    stderr = err(proc)
+    test.assertIn("ERROR:", stderr)
+    test.assertNotIn("Traceback", out(proc))
+    for kw in keywords:
+        test.assertIn(kw, stderr)
+    return proc
 
 
 class TestValidate(unittest.TestCase):
@@ -68,25 +87,19 @@ class TestValidate(unittest.TestCase):
         self.assertEqual(len(report["results"]), 3)
         self.assertTrue(all(r["valid"] for r in report["results"]))
 
-    def _expect_fail(self, tmp, mutate, name="mutant.scene.json"):
-        path = write_spec(tmp, mutate, name)
-        proc = run_cli("validate", str(path))
-        self.assertEqual(proc.returncode, 1, out(proc))
-        self.assertIn("ERROR:", proc.stderr.decode("utf-8", "replace") + out(proc) or "ERROR:")
-        self.assertNotIn("Traceback", out(proc))
-        return proc
-
     def test_bad_enum_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            p = write_spec(Path(tmp), lambda s: s["entities"][0].__setitem__("kind", "spaceship"))
-            proc = run_cli("validate", str(p))
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn("kind", out(proc))
+        expect_rejected(
+            self,
+            lambda s: s["entities"][0].__setitem__("kind", "spaceship"),
+            ["kind"],
+        )
 
     def test_additional_properties_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            p = write_spec(Path(tmp), lambda s: s.__setitem__("extraKey", 1))
-            self.assertEqual(run_cli("validate", str(p)).returncode, 1)
+        expect_rejected(
+            self,
+            lambda s: s.__setitem__("extraKey", 1),
+            ["unexpected top-level key", "additionalProperties"],
+        )
 
     def test_nan_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -96,6 +109,8 @@ class TestValidate(unittest.TestCase):
             path.write_text(json.dumps(spec), encoding="utf-8")  # emits bare NaN
             proc = run_cli("validate", str(path))
             self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
+            self.assertIn("finite", err(proc))
             self.assertNotIn("Traceback", out(proc))
 
     def test_reversed_keyframes_rejected(self):
@@ -108,40 +123,113 @@ class TestValidate(unittest.TestCase):
             path.write_text(json.dumps(spec), encoding="utf-8")
             proc = run_cli("validate", str(path))
             self.assertEqual(proc.returncode, 1)
-            self.assertIn("increasing", out(proc))
+            self.assertIn("ERROR:", err(proc))
+            self.assertIn("increasing", err(proc))
+            self.assertNotIn("Traceback", out(proc))
 
     def test_duplicate_entity_name_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            p = write_spec(Path(tmp), lambda s: s["entities"].append(dict(s["entities"][0])))
-            self.assertEqual(run_cli("validate", str(p)).returncode, 1)
+        expect_rejected(
+            self,
+            lambda s: s["entities"].append(dict(s["entities"][0])),
+            ["duplicate entity name"],
+        )
 
     def test_duplicate_assertion_id_rejected(self):
-        with tempfile.TemporaryDirectory() as tmp:
+        def mutate(s):
+            s["playtestAssertions"].append(dict(s["playtestAssertions"][0]))
 
-            def mutate(s):
-                s["playtestAssertions"].append(dict(s["playtestAssertions"][0]))
-
-            p = write_spec(Path(tmp), mutate)
-            proc = run_cli("validate", str(p))
-            self.assertEqual(proc.returncode, 1)
-            self.assertIn("duplicate assertion id", out(proc))
+        expect_rejected(self, mutate, ["duplicate assertion id"])
 
     def test_dotdot_assetpath_rejected(self):
+        def mutate(s):
+            s["entities"][0]["kind"] = "gltf"
+            s["entities"][0]["assetPath"] = "../../../etc/passwd"
+
+        expect_rejected(self, mutate, ["..", "traversal"])
+
+    def test_absolute_assetpath_rejected(self):
+        def mutate(s):
+            s["entities"][0]["kind"] = "gltf"
+            s["entities"][0]["assetPath"] = "/etc/passwd"
+
+        expect_rejected(self, mutate, ["absolute path"])
+
+    def test_windows_drive_assetpath_rejected(self):
+        def mutate(s):
+            s["entities"][0]["kind"] = "gltf"
+            s["entities"][0]["assetPath"] = "C:\\Windows\\system32"
+
+        expect_rejected(self, mutate, ["absolute path"])
+
+    def test_duplicate_json_key_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
-
-            def mutate(s):
-                s["entities"][0]["kind"] = "gltf"
-                s["entities"][0]["assetPath"] = "../../../etc/passwd"
-
-            p = write_spec(Path(tmp), mutate)
+            p = Path(tmp) / "dup.scene.json"
+            spec = load_valid_spec()
+            txt = json.dumps(spec, indent=2)
+            txt = txt.replace('"version": "1.0",', '"version": "1.0", "version": "1.0",', 1)
+            p.write_text(txt, encoding="utf-8")
             proc = run_cli("validate", str(p))
             self.assertEqual(proc.returncode, 1)
-            self.assertIn("..", out(proc))
+            self.assertIn("ERROR:", err(proc))
+            self.assertIn("duplicate JSON key", err(proc))
+            self.assertNotIn("Traceback", out(proc))
 
     def test_bad_version_and_id_rejected(self):
+        expect_rejected(
+            self,
+            lambda s: (s.__setitem__("version", "2.0"), s.__setitem__("id", "BAD ID!")),
+            ["version", "id"],
+        )
+
+    def test_nonpositive_scale_rejected(self):
+        for bad in ([0, 1, 1], [-1, 1, 1]):
+            expect_rejected(
+                self,
+                lambda s, b=bad: s["entities"][0].__setitem__("scale", b),
+                ["positive"],
+            )
+
+    def test_bad_color_rejected(self):
+        expect_rejected(
+            self,
+            lambda s: s["entities"][0].__setitem__("color", "#GGGGGG"),
+            ["RRGGBB"],
+        )
+
+    def test_primitive_missing_shape_rejected(self):
+        expect_rejected(
+            self,
+            lambda s: s["entities"][0].pop("shape"),
+            ["shape"],
+        )
+
+    def test_gltf_missing_assetpath_rejected(self):
+        expect_rejected(
+            self,
+            lambda s: s["entities"][0].__setitem__("kind", "gltf"),
+            ["assetPath"],
+        )
+
+    def test_timeoutsec_out_of_range_rejected(self):
+        for bad in (0, 301):
+            expect_rejected(
+                self,
+                lambda s, b=bad: s["playtestAssertions"][0].__setitem__("timeoutSec", b),
+                ["timeoutSec"],
+            )
+
+    def test_keyframe_t_beyond_duration_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
-            p = write_spec(Path(tmp), lambda s: (s.__setitem__("version", "2.0"), s.__setitem__("id", "BAD ID!")))
-            self.assertEqual(run_cli("validate", str(p)).returncode, 1)
+            with open(SPECS["cinema-lab"], encoding="utf-8") as fh:
+                spec = json.load(fh)
+            spec["sequencer"]["keyframes"][-1]["t"] = 5  # durationSec is 4
+            path = Path(tmp) / "late.scene.json"
+            path.write_text(json.dumps(spec), encoding="utf-8")
+            proc = run_cli("validate", str(path))
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
+            self.assertIn("exceeds durationSec", err(proc))
+            self.assertNotIn("Traceback", out(proc))
 
     def test_no_args_is_error(self):
         proc = run_cli("validate")
@@ -188,13 +276,41 @@ class TestPreview(unittest.TestCase):
             html_path = Path(tmp) / "bad.html"
             proc = run_cli("preview", str(p), "--out", str(html_path))
             self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
             self.assertFalse(html_path.exists())
 
     def test_directory_output_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             proc = run_cli("preview", str(SPECS["game-forge"]), "--out", tmp)
             self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
             self.assertNotIn("Traceback", out(proc))
+
+    def test_symlink_output_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "out.html"
+            target.write_text("OLD", encoding="utf-8")
+            os.chmod(target, 0o640)
+            lnk = Path(tmp) / "lnk"
+            lnk.symlink_to(target)
+            proc = run_cli("preview", str(SPECS["twin-studio"]), "--out", str(lnk))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            self.assertTrue(lnk.is_symlink())
+            self.assertEqual(lnk.readlink(), target)
+            html = target.read_text(encoding="utf-8")
+            self.assertIn("<canvas", html)
+            self.assertNotEqual(target.read_text(encoding="utf-8"), "OLD")
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+
+    def test_surrogate_out_rejected_no_file_created(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            bad_out = "o\udcffh.html"
+            proc = run_cli("preview", str(SPECS["game-forge"]), "--out", bad_out, cwd=tmp)
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
+            self.assertNotIn("Traceback", out(proc))
+            # nothing at all written to disk, not even a tmp file
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
 
 class TestRenderPreview(unittest.TestCase):
@@ -207,7 +323,7 @@ class TestRenderPreview(unittest.TestCase):
         plan = json.loads(proc.stdout.decode("utf-8"))
         self.assertEqual(plan["frames"], 96)  # 4s * 24fps
         self.assertEqual(plan["fps"], 24)
-        self.assertEqual(plan["resolution"], [270, 480])  # 1080x1920 aspect, width capped 480
+        self.assertEqual(plan["resolution"], [270, 480])  # 1080x1920 portrait default: height capped 480
         self.assertFalse(Path("/tmp/never-created.mp4").exists())
 
     def test_real_mp4_render(self):
@@ -226,12 +342,110 @@ class TestRenderPreview(unittest.TestCase):
             self.assertEqual(head[4:8], b"ftyp")
             self.assertEqual(len(list(Path(tmp).glob("*.ppm"))), 0)  # temp frames cleaned
 
+    def test_relative_out_creates_file_in_cwd(self):
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", "fresh.mp4", "--scale", "180", "--max-frames", "24",
+                cwd=tmp,
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
+            mp4 = Path(tmp) / "fresh.mp4"
+            self.assertTrue(mp4.exists())
+            self.assertGreater(mp4.stat().st_size, 0)
+            self.assertEqual(mp4.read_bytes()[4:8], b"ftyp")
+
+    def test_relative_out_overwrites_existing_file(self):
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            old = Path(tmp) / "out.mp4"
+            old.write_bytes(b"OLD" * 100)
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", "out.mp4", "--scale", "180", "--max-frames", "24",
+                cwd=tmp,
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
+            data = old.read_bytes()
+            self.assertEqual(data[4:8], b"ftyp")
+            self.assertGreater(len(data), 400)
+
+    def test_relative_nested_out_creates_parents(self):
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", "sub/dir/out.mp4", "--scale", "180", "--max-frames", "24",
+                cwd=tmp,
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
+            mp4 = Path(tmp) / "sub" / "dir" / "out.mp4"
+            self.assertTrue(mp4.exists())
+            self.assertGreater(mp4.stat().st_size, 0)
+            self.assertEqual(mp4.read_bytes()[4:8], b"ftyp")
+
+    def test_scale_strict_parsing(self):
+        for bad in ("8000", "99999999999", "abc", "9" * 5000, "1_0", "٤٨٠", "15"):
+            with tempfile.TemporaryDirectory() as tmp:
+                proc = run_cli(
+                    "render-preview", str(SPECS["cinema-lab"]),
+                    "--out", str(Path(tmp) / "x.mp4"),
+                    "--scale", bad, "--dry-run",
+                )
+                self.assertEqual(proc.returncode, 1, f"--scale {bad!r}: {out(proc)}")
+                text = out(proc)
+                self.assertNotIn("ValueError", text)
+                self.assertNotIn("Traceback", text)
+                self.assertIn("ERROR:", err(proc))
+                self.assertIn("invalid --scale", err(proc))
+
+    def test_max_frames_strict_parsing(self):
+        for bad in ("0", "3601", "abc", "-5", "1_0", "99999999999"):
+            with tempfile.TemporaryDirectory() as tmp:
+                proc = run_cli(
+                    "render-preview", str(SPECS["cinema-lab"]),
+                    "--out", str(Path(tmp) / "x.mp4"),
+                    "--max-frames", bad, "--dry-run",
+                )
+                self.assertEqual(proc.returncode, 1, f"--max-frames {bad!r}: {out(proc)}")
+                text = out(proc)
+                self.assertNotIn("ValueError", text)
+                self.assertNotIn("Traceback", text)
+                self.assertIn("ERROR:", err(proc))
+                self.assertIn("invalid --max-frames", err(proc))
+
+    def test_symlink_output_preserved(self):
+        if shutil.which("ffmpeg") is None:
+            self.skipTest("ffmpeg not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "out.mp4"
+            target.write_bytes(b"OLD")
+            os.chmod(target, 0o640)
+            lnk = Path(tmp) / "lnk"
+            lnk.symlink_to(target)
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", str(lnk), "--scale", "180", "--max-frames", "24",
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
+            self.assertTrue(lnk.is_symlink())
+            self.assertEqual(lnk.readlink(), target)
+            data = target.read_bytes()
+            self.assertEqual(data[4:8], b"ftyp")
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+            self.assertEqual(len(list(Path(tmp).glob("*.tmp*"))), 0)  # no tmp leftovers
+
     def test_render_without_sequencer_errors(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = write_spec(Path(tmp), lambda s: s.pop("sequencer", None))
             proc = run_cli("render-preview", str(p), "--out", str(Path(tmp) / "o.mp4"))
             self.assertEqual(proc.returncode, 1)
-            self.assertIn("sequencer", out(proc))
+            self.assertIn("sequencer", err(proc))
+            self.assertIn("ERROR:", err(proc))
             self.assertNotIn("Traceback", out(proc))
 
 
@@ -259,6 +473,21 @@ class TestCompileTalosStub(unittest.TestCase):
             self.assertTrue(target.exists())
             self.assertTrue((Path(tmp) / "custom.controller.ts").exists())
 
+    def test_symlink_output_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / "custom.talos"
+            target.write_text("OLD", encoding="utf-8")
+            os.chmod(target, 0o640)
+            lnk = Path(tmp) / "lnk"
+            lnk.symlink_to(target)
+            proc = run_cli("compile-talos-stub", str(SPECS["cinema-lab"]), "--out", str(lnk))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            self.assertTrue(lnk.is_symlink())
+            self.assertEqual(lnk.readlink(), target)
+            ir = target.read_text(encoding="utf-8")
+            self.assertIn('scene "orbit-teaser"', ir)
+            self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
+
 
 class TestAdversarialFuzz(unittest.TestCase):
     """Every hostile input must produce exit != 0 (or 0) with zero tracebacks."""
@@ -272,6 +501,13 @@ class TestAdversarialFuzz(unittest.TestCase):
         proc = run_cli("validate", "~nosuchuser/scene.json")
         self.assertEqual(proc.returncode, 1)
         self.assert_no_traceback(proc)
+
+    def test_tilde_nosuchuser_out_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli("preview", str(SPECS["game-forge"]), "--out", "~nosuchuser/o.html", cwd=tmp)
+            self.assertEqual(proc.returncode, 1)
+            self.assert_no_traceback(proc)
+            self.assertEqual(list(Path(tmp).iterdir()), [])
 
     def test_dev_zero(self):
         proc = run_cli("validate", "/dev/zero")

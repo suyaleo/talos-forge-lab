@@ -80,12 +80,72 @@ class ForgeError(Exception):
 # ---------------------------------------------------------------------------
 
 
+def _reject_surrogates(raw: str, what: str) -> None:
+    """Reject lone-surrogate paths before any disk access."""
+    try:
+        raw.encode("utf-8", errors="strict")
+    except UnicodeEncodeError:
+        raise ForgeError(f"{what}: path contains lone surrogate characters") from None
+
+
+def _expanduser_strict(raw: str, what: str) -> str:
+    """expanduser that rejects lone surrogates and unknown users (~nosuchuser)."""
+    _reject_surrogates(raw, what)
+    try:
+        expanded = os.path.expanduser(raw)
+    except (RuntimeError, KeyError, OSError, ValueError):
+        expanded = raw
+    if expanded == raw and raw.startswith("~"):
+        # expanduser left ~user intact: unknown user on POSIX (no exception raised)
+        user = raw[1:].split("/", 1)[0]
+        if user:
+            try:
+                import pwd
+
+                pwd.getpwnam(user)
+            except (ImportError, KeyError):
+                raise ForgeError(f"{what}: unknown user in path ~{user}") from None
+    return expanded
+
+
 def _safe_expand_path(raw: str) -> str:
     """expanduser that never explodes on unknown users (~nosuchuser)."""
+    _reject_surrogates(raw, "path")
     try:
         return os.path.expanduser(raw)
     except (RuntimeError, KeyError, OSError, ValueError):
         return raw
+
+
+def _resolve_write_target(raw_path: str) -> Path:
+    """Resolve an output path for atomic writing.
+
+    Rejects lone surrogates and unknown users up front, follows symlinks to
+    the real target (so the link itself survives os.replace), and rejects
+    symlink-to-directory. Callers must additionally reject non-regular
+    targets before writing.
+    """
+    expanded = _expanduser_strict(raw_path, "--out")
+    p = Path(expanded)
+    if p.is_symlink():
+        resolved = p.resolve(strict=False)
+        if resolved.is_dir():
+            raise ForgeError(f"{raw_path}: symlink resolves to a directory")
+        return resolved
+    return p
+
+
+def _require_regular_target(target: Path) -> int | None:
+    """Return existing file mode (or None if absent); reject non-regular files."""
+    if not os.path.lexists(target):
+        return None
+    try:
+        st = os.stat(target)
+    except OSError as exc:
+        raise ForgeError(f"cannot stat {target}: {exc}") from exc
+    if not stat.S_ISREG(st.st_mode):
+        raise ForgeError(f"{target}: output path is not a regular file (directory/FIFO/device)")
+    return stat.S_IMODE(st.st_mode)
 
 
 def _safe_read_utf8_text(path_str: str) -> str:
@@ -114,25 +174,21 @@ def _safe_read_utf8_text(path_str: str) -> str:
 
 
 def _atomic_write(target: Path, data: bytes) -> None:
-    """Atomically write bytes: reject dirs, temp file + os.replace, keep mode."""
+    """Atomically write bytes: temp file inside target.parent + os.replace,
+    preserve existing file mode, reject non-regular targets."""
     if target.is_dir():
         raise ForgeError(f"{target}: output path is a directory")
     target.parent.mkdir(parents=True, exist_ok=True)
-    mode = None
-    try:
-        if os.path.lexists(target):
-            mode = stat.S_IMODE(os.stat(target).st_mode)
-    except OSError:
-        mode = None
-    tmp = target.with_name(target.name + f".tmp{os.getpid()}")
+    mode = _require_regular_target(target)
+    tmp = target.parent / f"{target.name}.tmp{os.getpid()}"
     try:
         with open(tmp, "wb") as fh:
             fh.write(data)
             fh.flush()
             os.fsync(fh.fileno())
-        os.replace(tmp, target)
         if mode is not None:
-            os.chmod(target, mode)
+            os.chmod(tmp, mode)
+        os.replace(tmp, target)
     finally:
         try:
             if tmp.exists():
@@ -193,8 +249,18 @@ def _load_json(path_str: str):
     def reject_constant(tok: str):
         raise ForgeError(f"{path_str}: non-finite JSON constant {tok}")
 
+    def reject_duplicate_keys(pairs):
+        obj = {}
+        for k, v in pairs:
+            if k in obj:
+                raise ForgeError(f"{path_str}: duplicate JSON key: {k}")
+            obj[k] = v
+        return obj
+
     try:
-        data = json.loads(text, parse_constant=reject_constant)
+        data = json.loads(
+            text, parse_constant=reject_constant, object_pairs_hook=reject_duplicate_keys
+        )
     except ForgeError:
         raise
     except json.JSONDecodeError as exc:
@@ -319,6 +385,14 @@ def validate_spec(data, label: str) -> list[str]:
                         errors.append(f"{el}.assetPath: must be a non-empty string")
                     elif ".." in re.split(r"[/\\]", ap):
                         errors.append(f"{el}.assetPath: path traversal '..' rejected ({ap!r})")
+                    elif (
+                        ap.startswith("/")
+                        or ap.startswith("\\")
+                        or Path(ap).is_absolute()
+                        or re.match(r"^[A-Za-z]:", ap)
+                        or ":" in ap.split("/", 1)[0]
+                    ):
+                        errors.append(f"{el}.assetPath: absolute path rejected ({ap!r})")
                 if kind == "gltf" and "assetPath" not in ent:
                     errors.append(f"{el}: kind 'gltf' requires 'assetPath'")
                 _check_vec3(errors, f"{el}.position", ent.get("position"))
@@ -936,7 +1010,7 @@ def cmd_preview(args) -> int:
     if errors:
         raise ForgeError("spec validation failed:\n  - " + "\n  - ".join(errors))
     html = build_preview_html(data)
-    out = Path(_safe_expand_path(args.out))
+    out = _resolve_write_target(args.out)
     _atomic_write(out, html.encode("utf-8"))
     print(f"OK preview written: {out}")
     return 0
@@ -952,6 +1026,30 @@ def _parse_resolution(res: str):
     if not m:
         raise ForgeError(f"invalid resolution {res!r} (expected WxH)")
     return int(m.group(1)), int(m.group(2))
+
+
+def _strict_scale(raw: str) -> str:
+    """Strict ASCII integer (or WxH) --scale parsing; never leaks ValueError."""
+    m = re.fullmatch(r"[0-9]{1,5}", raw, re.ASCII)
+    if m:
+        val = int(m.group())
+        if not (16 <= val <= 1920):
+            raise ForgeError("invalid --scale: expected integer in 16..1920")
+        return m.group()
+    m = re.fullmatch(r"([0-9]{1,5})[xX]([0-9]{1,5})", raw, re.ASCII)
+    if m:
+        return f"{int(m.group(1))}x{int(m.group(2))}"
+    raise ForgeError("invalid --scale: expected integer in 16..1920")
+
+
+def _strict_max_frames(raw: str) -> int:
+    """Strict ASCII integer --max-frames parsing; never leaks ValueError."""
+    m = re.fullmatch(r"[0-9]{1,5}", raw, re.ASCII)
+    if m:
+        val = int(m.group())
+        if 1 <= val <= 3600:
+            return val
+    raise ForgeError("invalid --max-frames: expected integer in 1..3600")
 
 
 def _fit_scale(w, h, scale: str):
@@ -979,13 +1077,11 @@ def cmd_render(args) -> int:
     duration = float(seq["durationSec"])
     n_frames = max(2, int(round(duration * fps)))
     if args.max_frames is not None:
-        if args.max_frames < 1:
-            raise ForgeError("--max-frames must be >= 1")
-        n_frames = min(n_frames, args.max_frames)
+        n_frames = min(n_frames, _strict_max_frames(args.max_frames))
 
     base_w, base_h = _parse_resolution(seq.get("resolution", "1920x1080"))
     if args.scale:
-        w, h = _fit_scale(base_w, base_h, args.scale)
+        w, h = _fit_scale(base_w, base_h, _strict_scale(args.scale))
     elif base_h > base_w:
         # portrait default: cap height at 480, keep aspect (1080x1920 -> 270x480)
         h = 480
@@ -996,8 +1092,14 @@ def cmd_render(args) -> int:
     w -= w % 2
     h -= h % 2
 
-    out = Path(_safe_expand_path(args.out))
+    out_abs = _resolve_write_target(args.out)
+    if not out_abs.is_absolute():
+        out_abs = Path(os.getcwd()) / out_abs
+    orig_mode = _require_regular_target(out_abs)
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+
     ffmpeg = shutil.which("ffmpeg")
+    tmp_mp4 = out_abs.parent / f"{out_abs.name}.tmp{os.getpid()}.mp4"
     cmd = [
         ffmpeg or "ffmpeg",
         "-y",
@@ -1013,7 +1115,7 @@ def cmd_render(args) -> int:
         "yuv420p",
         "-crf",
         "23",
-        str(out),
+        str(tmp_mp4),
     ]
 
     if args.dry_run:
@@ -1022,7 +1124,7 @@ def cmd_render(args) -> int:
             "fps": fps,
             "resolution": [w, h],
             "durationSec": duration,
-            "output": str(out),
+            "output": str(out_abs),
             "ffmpeg": cmd,
         }
         print(json.dumps(plan, indent=2))
@@ -1044,10 +1146,26 @@ def cmd_render(args) -> int:
             timeout=600,
         )
     if proc.returncode != 0:
+        try:
+            tmp_mp4.unlink()
+        except OSError:
+            pass
         tail = proc.stderr.decode("utf-8", "replace")[-800:]
         raise ForgeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
-    size = out.stat().st_size if out.exists() else 0
-    print(f"OK rendered {n_frames} frames -> {out} ({size} bytes)")
+    try:
+        if orig_mode is not None:
+            os.chmod(tmp_mp4, orig_mode)
+        os.replace(tmp_mp4, out_abs)
+    except OSError as exc:
+        try:
+            tmp_mp4.unlink()
+        except OSError:
+            pass
+        raise ForgeError(f"cannot install {out_abs}: {exc}") from exc
+    size = out_abs.stat().st_size if out_abs.exists() else 0
+    if size == 0:
+        raise ForgeError(f"render produced empty output: {out_abs} (0 bytes)")
+    print(f"OK rendered {n_frames} frames -> {out_abs} ({size} bytes)")
     return 0
 
 
@@ -1170,7 +1288,7 @@ def cmd_compile(args) -> int:
         raise ForgeError("spec validation failed:\n  - " + "\n  - ".join(errors))
     ir_text = build_talos_ir(data)
     ts_text = build_ts_scaffold(data)
-    out = Path(_safe_expand_path(args.out))
+    out = _resolve_write_target(args.out)
     if out.suffix == "" or out.is_dir():
         base = out if out.suffix == "" else out
         talos_path = base / f"{data['id']}.talos"
@@ -1210,8 +1328,8 @@ def build_parser() -> argparse.ArgumentParser:
     rp = sub.add_parser("render-preview", help="Render sequencer keyframes to an H.264 MP4 via ffmpeg")
     rp.add_argument("spec", help="scene spec JSON file (sequencer required)")
     rp.add_argument("--out", required=True, help="output .mp4 path")
-    rp.add_argument("--scale", default=None, help="output size, e.g. 480 (width, aspect kept) or 640x360")
-    rp.add_argument("--max-frames", type=int, default=None, help="cap the frame count")
+    rp.add_argument("--scale", default=None, help="output width 16..1920 (aspect kept), e.g. 480 -> 480x852 for 1080x1920; or WxH like 640x360")
+    rp.add_argument("--max-frames", default=None, help="cap the frame count, integer 1..3600")
     rp.add_argument("--dry-run", action="store_true", help="print the JSON render plan without writing files")
     rp.set_defaults(func=cmd_render)
 
@@ -1230,7 +1348,7 @@ def main(argv=None) -> int:
     except ForgeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, RecursionError, UnicodeEncodeError) as exc:
+    except (OSError, ValueError, RecursionError, UnicodeEncodeError, MemoryError) as exc:
         print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
         return 1
 
