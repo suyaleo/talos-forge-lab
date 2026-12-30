@@ -49,22 +49,23 @@ WEATHER_FOG_DENSITY = {
 }
 
 WORLD_SETUP = '''
-world = bpy.data.worlds.new("ForgeWorld")
-scene.world = world
-world.use_nodes = True
-bg = world.node_tree.nodes["Background"]
-sky = SPEC_DATA["environment"].get("sky", "clear-day")
-weather = SPEC_DATA["environment"].get("weather", "none")
-col = SKY_COLORS.get(sky, SKY_COLORS["clear-day"])
-bg.inputs[0].default_value = (col[0], col[1], col[2], 1.0)
-bg.inputs[1].default_value = 0.6
-density = WEATHER_FOG.get(weather, 0.0)
-if density > 0.0:
-    world.mist_settings.use_mist = True
-    world.mist_settings.start = 2.0
-    world.mist_settings.depth = 60.0
-    world.mist_settings.fall_off = "QUADRATIC"
-    world.mist_settings.intensity = min(1.0, density * 20.0)
+def setup_world(scene, env):
+    world = bpy.data.worlds.new("ForgeWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes["Background"]
+    sky = env.get("sky", "clear-day")
+    weather = env.get("weather", "none")
+    col = SKY_COLORS.get(sky, SKY_COLORS["clear-day"])
+    bg.inputs[0].default_value = (col[0], col[1], col[2], 1.0)
+    bg.inputs[1].default_value = 0.6
+    density = WEATHER_FOG.get(weather, 0.0)
+    if density > 0.0:
+        world.mist_settings.use_mist = True
+        world.mist_settings.start = 2.0
+        world.mist_settings.depth = 60.0
+        world.mist_settings.fall_off = "QUADRATIC"
+        world.mist_settings.intensity = min(1.0, density * 20.0)
 '''
 
 
@@ -273,11 +274,15 @@ def build_blender_script(spec: dict, options: dict) -> str:
         "            scene.render.engine = 'BLENDER_EEVEE'\n"
         "    scene.render.image_settings.file_format = 'PNG'\n"
         "\n"
+    )
+    # WORLD_SETUP is a top-level def: emit it unindented, then open main()
+    # with properly indented body lines (R2 defect: unindented splice used to
+    # push world setup to module scope and swallow the entity loop).
+    payload += WORLD_SETUP.strip("\n") + "\n\n"
+    payload += (
         "def main():\n"
         "    clear_scene()\n"
-    )
-    payload += WORLD_SETUP.strip("\n") + "\n"
-    payload += (
+        "    setup_world(bpy.context.scene, SCENE.get('environment', {}))\n"
         "    for ent in SCENE.get('entities', []):\n"
         "        add_object(ent)\n"
         "    setup_sequencer()\n"

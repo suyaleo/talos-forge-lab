@@ -56,9 +56,11 @@ python3 scripts/forge_ctl.py blender-mcp-plan tracks/cinema-lab/specs/orbit-teas
 # 6) Phase 1 Talos 전환용 결정론적 .talos IR + TypeScript 스캐폴드 (동일 입력 → 바이트 동일)
 python3 scripts/forge_ctl.py compile-talos-stub tracks/game-forge/specs/arena-dash.scene.json --out /tmp/talos-stub/
 
-# 테스트 (99건 = Phase 0 53건 + Phase 0.5 46건: 스키마 위반 거부, XSS 이스케이프, node --check JS 검증,
-#  node DOM shim 카메라 모드(sequencer→orbit 드래그·F+W free-fly) 검증, 5x7 HUD 폰트/화이트 픽셀,
-#  Blender Y-up→Z-up 변환·KIND_COLORS 폴백·바이트 수, compose-reel --scale 경계, gif-out 임시파일 정리,
+# 테스트 (103건 = Phase 0 53건 + Phase 0.5 50건: 스키마 위반 거부, XSS 이스케이프, node --check JS 검증,
+#  node DOM shim 카메라 모드(sequencer→orbit 드래그·F+W free-fly·KeyF auto-repeat 무시) 검증,
+#  5x7 HUD 폰트/화이트 픽셀, Blender Y-up→Z-up 변환·KIND_COLORS 폴백·바이트 수,
+#  mock bpy 전체 스크립트 실행(NameError·엔티티 루치·시퀀서 키프레임), 카메라 엔티티 비가림 렌더,
+#  compose-reel --scale 경계, gif-out 임시파일 정리, --out/--gif-out 동일 경로 거부,
 #  실제 MP4+AAC+GIF+릴 ffprobe 검증, 결정론적 bpy 스크립트(ast.parse+compile+코드 주입 퍼징),
 #  상대경로/심볼릭 링크 원자적 쓰기, 적대적 퍼징)
 python3 -m unittest discover -s tests -v

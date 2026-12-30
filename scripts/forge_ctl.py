@@ -645,6 +645,10 @@ def _entity_primitives(ent):
     shape = ent.get("shape")
     if kind == "light":
         return [], [(pos, max(scl) * 0.35 + 0.15, color)]
+    if kind == "camera":
+        # Camera entities are viewpoint markers (drawn as HUD rings in the
+        # previewer); an opaque solid box here would block the camera view.
+        return [], []
     if kind in ("spawn", "goal", "poi"):
         return [], [(pos, 0.35, color)]
     if shape == "box" or kind in ("spawn", "goal", "poi", "gltf"):
@@ -1237,7 +1241,8 @@ function prismF(p,s,col,n){n=n||8;const rb=[],rt=[];for(let k=0;k<n;k++){const a
 const f=[];for(let k=0;k<n;k++){const k2=(k+1)%n;f.push([[rb[k],rb[k2],rt[k2],rt[k]],col]);}f.push([rb.slice().reverse(),col]);f.push([rt,col]);return f;}
 function entityPrims(e){const p=e.position||[0,0,0],s=e.scale||[1,1,1],col=ecolor(e),sh=e.shape,k=e.kind;
 let r;
-if(k==='light')r={f:[],s:[[p,Math.max(s[0],s[1],s[2])*0.35+0.15,col]]};
+if(k==='camera')r={f:[],s:[]};
+else if(k==='light')r={f:[],s:[[p,Math.max(s[0],s[1],s[2])*0.35+0.15,col]]};
 else if(k==='spawn'||k==='goal'||k==='poi')r={f:[],s:[[p,0.35,col]]};
 else if(sh==='plane')r={f:planeF(p,s,col),s:[]};
 else if(sh==='cylinder')r={f:prismF(p,s,col),s:[]};
@@ -1267,7 +1272,7 @@ if(!playing)draw();});
 cv.addEventListener('wheel',e=>{e.preventDefault();setOrbitMode();orbit.dist=Math.max(1,Math.min(200,orbit.dist*(e.deltaY>0?1.1:0.9)));draw();},{passive:false});
 const CODE2KEY={KeyW:'w',KeyA:'a',KeyS:'s',KeyD:'d',KeyQ:'q',KeyE:'e',KeyF:'f',ShiftLeft:'shift',ShiftRight:'shift'};
 function normKey(e){return CODE2KEY[e.code]||((e.key||'').toLowerCase());}
-addEventListener('keydown',e=>{const k=normKey(e);if(k)keysDown.add(k);
+addEventListener('keydown',e=>{if(e.repeat)return;const k=normKey(e);if(k)keysDown.add(k);
 if(k==='f')toggleFreeFly();
 else if(camMode==='freefly')ensureLoop();});
 addEventListener('keyup',e=>{const k=normKey(e);if(k)keysDown.delete(k);});
@@ -1657,6 +1662,12 @@ def cmd_render(args) -> int:
             gif_out = Path(os.getcwd()) / gif_out
         gif_orig_mode = _require_regular_target(gif_out)
         gif_out.parent.mkdir(parents=True, exist_ok=True)
+        # Same target for both outputs would let the GIF install clobber the
+        # MP4 (or vice versa); reject before ffmpeg runs or any file is made.
+        if out_abs.resolve(strict=False) == gif_out.resolve(strict=False) or os.path.realpath(
+            out_abs
+        ) == os.path.realpath(gif_out):
+            raise ForgeError("--out and --gif-out must be different paths")
 
     ffmpeg = shutil.which("ffmpeg")
     tmp_mp4 = out_abs.parent / f"{out_abs.name}.tmp{os.getpid()}.mp4"

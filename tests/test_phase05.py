@@ -233,6 +233,23 @@ res.ffMovedByW = JSON.stringify(S.ffpos) !== JSON.stringify(ffAfterF);
 res.keysHeld = S.keys.slice().sort();
 res.modeBtnLabel = els.modebtn.textContent;
 
+// R2 regression: auto-repeat KeyF (holding the key) must not flip camMode.
+fire("keydown", { code: "KeyF", key: "f", repeat: true });
+fire("keydown", { code: "KeyF", key: "f", repeat: true });
+fire("keydown", { code: "KeyF", key: "f", repeat: true });
+res.afterRepeatCamMode = S.camMode;
+
+// R2 regression: camera entities must get no solid opaque box primitives.
+// (SCENE is a top-level const in the vm script: not a sandbox property.)
+const SCENE = vm.runInContext("SCENE", sandbox);
+const camEnt = (SCENE.entities || []).find(e => e.kind === "camera");
+res.cameraEntFound = !!camEnt;
+if (camEnt) {
+  const cpr = sandbox.entityPrims(camEnt);
+  res.cameraPrimFaces = cpr.f.length;
+  res.cameraPrimSpheres = cpr.s.length;
+}
+
 process.stdout.write(JSON.stringify(res));
 """
 
@@ -258,6 +275,207 @@ def _extract_blender_helpers(src: str) -> dict:
     missing = (wanted_funcs | wanted_assigns) - set(ns)
     assert not missing, f"generated script is missing helpers: {sorted(missing)}"
     return ns
+
+
+def _make_mock_bpy():
+    """Lightweight bpy mock: enough of the real API surface for the FULL
+    generated blender-script to exec end-to-end (clear_scene, setup_world,
+    add_object for every kind/shape, setup_sequencer, setup_render)."""
+    import types
+
+    class Input:
+        def __init__(self, name=None):
+            self.name = name
+            self.default_value = None
+
+    class Inputs(list):
+        def __getitem__(self, key):
+            if isinstance(key, str):
+                for it in self:
+                    if it.name == key:
+                        return it
+                raise KeyError(key)
+            return list.__getitem__(self, key)
+
+    def _node():
+        return types.SimpleNamespace(inputs=Inputs([Input(), Input()]))
+
+    class Node:
+        def __init__(self, inputs=None):
+            self.inputs = inputs if inputs is not None else _node().inputs
+
+    class Mist:
+        use_mist = False
+        start = 0.0
+        depth = 0.0
+        fall_off = ""
+        intensity = 0.0
+
+    class World:
+        def __init__(self, name):
+            self.name = name
+            self.use_nodes = False
+            self.node_tree = types.SimpleNamespace(nodes={"Background": Node()})
+            self.mist_settings = Mist()
+
+    class CameraData:
+        def __init__(self, name):
+            self.name = name
+
+    class LightData:
+        def __init__(self, name, type="POINT"):
+            self.name = name
+            self.type = type
+            self.energy = 0.0
+            self.color = (1.0, 1.0, 1.0)
+
+    class Material:
+        def __init__(self, name):
+            self.name = name
+            self.use_nodes = False
+            bsdf = Node(Inputs([Input("Base Color"), Input("Roughness")]))
+            self.node_tree = types.SimpleNamespace(nodes={"Principled BSDF": bsdf})
+
+    class MeshData:
+        def __init__(self):
+            self.materials = []
+
+    class Constraint:
+        def __init__(self, type=""):
+            self.type = type
+            self.target = None
+            self.track_axis = None
+            self.up_axis = None
+
+    class ConstraintList(list):
+        def new(self, type=""):
+            c = Constraint(type)
+            self.append(c)
+            return c
+
+    class Obj:
+        def __init__(self, name, data=None):
+            self.name = name
+            self.data = data
+            self.location = (0.0, 0.0, 0.0)
+            self.rotation_euler = (0.0, 0.0, 0.0)
+            self.scale = (1.0, 1.0, 1.0)
+            self.constraints = ConstraintList()
+            self.keyframe_log = []
+            self.custom = {}
+            if isinstance(data, CameraData):
+                self.type = "CAMERA"
+            elif isinstance(data, LightData):
+                self.type = "LIGHT"
+            elif data is None:
+                self.type = "EMPTY"
+            else:
+                self.type = "MESH"
+
+        def __setitem__(self, k, v):
+            self.custom[k] = v
+
+        def __getitem__(self, k):
+            return self.custom[k]
+
+        def keyframe_insert(self, data_path, frame):
+            self.keyframe_log.append((data_path, frame))
+
+    class Collection(list):
+        factory = None
+
+        def new(self, *args, **kwargs):
+            obj = self.factory(*args, **kwargs)
+            self.append(obj)
+            return obj
+
+        def remove(self, item, do_unlink=False):
+            list.remove(self, item)
+
+    class Data:
+        def __init__(self):
+            self.objects = Collection()
+            self.objects.factory = lambda name, data=None: Obj(name, data)
+            self.meshes = Collection()
+            self.meshes.factory = lambda: MeshData()
+            self.materials = Collection()
+            self.materials.factory = Material
+            self.lights = Collection()
+            self.lights.factory = lambda name, type="POINT": LightData(name, type)
+            self.cameras = Collection()
+            self.cameras.factory = CameraData
+            self.worlds = Collection()
+            self.worlds.factory = World
+            self.filepath = ""
+
+    class Render:
+        def __init__(self):
+            self.fps = 24
+            self.resolution_x = 1920
+            self.resolution_y = 1080
+            self.engine = ""
+            self.filepath = ""
+            self.image_settings = types.SimpleNamespace(file_format="")
+
+    class Scene:
+        def __init__(self):
+            self.world = None
+            self.camera = None
+            self.frame_start = 1
+            self.frame_end = 250
+            self.render = Render()
+            self.cycles = types.SimpleNamespace(samples=0)
+
+    class Ctx:
+        def __init__(self):
+            self.scene = Scene()
+            self.collection = types.SimpleNamespace(
+                objects=types.SimpleNamespace(link=lambda o: None)
+            )
+            self.active_object = None
+            self.selected_objects = []
+
+    class Ops:
+        def __init__(self, ctx, data):
+            self.object = types.SimpleNamespace(select_all=lambda action=None: None)
+
+            def _prim(**kwargs):
+                obj = Obj("prim", MeshData())
+                obj.location = tuple(kwargs.get("location", (0.0, 0.0, 0.0)))
+                data.objects.append(obj)
+                ctx.active_object = obj
+
+            self.mesh = types.SimpleNamespace(
+                primitive_cube_add=_prim,
+                primitive_plane_add=_prim,
+                primitive_uv_sphere_add=_prim,
+                primitive_cylinder_add=_prim,
+            )
+            self.import_scene = types.SimpleNamespace(gltf=lambda **kw: None)
+            self.render = types.SimpleNamespace(render=lambda **kw: None)
+            self.export_scene = types.SimpleNamespace(gltf=lambda **kw: None)
+
+    bpy = types.ModuleType("bpy")
+    bpy.data = Data()
+    bpy.context = Ctx()
+    bpy.ops = Ops(bpy.context, bpy.data)
+    return bpy
+
+
+def _exec_with_mock_bpy(src: str):
+    """exec the ENTIRE generated blender script against the mock bpy module."""
+    mock = _make_mock_bpy()
+    saved = sys.modules.get("bpy")
+    sys.modules["bpy"] = mock
+    try:
+        ns = {"__name__": "__main__"}
+        exec(compile(src, "<generated-blender-script>", "exec"), ns)
+    finally:
+        if saved is None:
+            sys.modules.pop("bpy", None)
+        else:
+            sys.modules["bpy"] = saved
+    return mock
 
 
 @unittest.skipUnless(HAS_NODE, "node not installed")
@@ -309,6 +527,30 @@ class TestPreviewBrowserBehavior(unittest.TestCase):
             self.assertTrue(res["ffMovedByW"])
             self.assertEqual(res["keysHeld"], ["f", "w"])
             self.assertEqual(res["modeBtnLabel"], "mode: free-fly (F)")
+
+    def test_preview_key_f_repeat_ignored(self):
+        # R2 defect regression: OS auto-repeat while holding F used to flip
+        # camMode back and forth on every repeat event. After the initial
+        # (non-repeat) F toggle to freefly, 3 repeat KeyF events must be
+        # ignored and camMode must stay 'freefly'.
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "studio.html"
+            proc = run_cli("preview", str(SPECS["twin-studio"]), "--out", str(html_path))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            js = extract_js(html_path.read_text(encoding="utf-8"))
+            js_path = Path(tmp) / "preview.js"
+            js_path.write_text(js, encoding="utf-8")
+            shim_path = Path(tmp) / "shim.js"
+            shim_path.write_text(DOM_SHIM_JS, encoding="utf-8")
+            proc = subprocess.run(
+                ["node", str(shim_path), str(js_path)],
+                capture_output=True, timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            res = json.loads(proc.stdout.decode("utf-8"))
+            # The shim fires one non-repeat KeyF (-> freefly) then 3 repeats.
+            self.assertEqual(res["afterFCamMode"], "freefly")
+            self.assertEqual(res["afterRepeatCamMode"], "freefly")
 
 
 class TestHudFontPhase05(unittest.TestCase):
@@ -396,6 +638,48 @@ class TestPreviewPhase05(unittest.TestCase):
             self.assertIn("sequencer", data)
             # DOM-built UI only: no untrusted innerHTML assignment
             self.assertNotIn("innerHTML", html)
+
+    def test_camera_entity_does_not_occlude_first_frame(self):
+        # R2 defect regression: kind=='camera' fell through to the default
+        # solid-box branch, plastering an opaque 1m cube over the tour camera
+        # and turning frame 0 into uniform gray.
+        sys.path.insert(0, str(REPO / "scripts"))
+        import forge_ctl as fc
+
+        with open(SPECS["twin-studio"], encoding="utf-8") as fh:
+            spec = json.load(fh)
+        # Python software renderer at sequencer t=0 (first keyframe).
+        kf0 = sorted(spec["sequencer"]["keyframes"], key=lambda k: k["t"])[0]
+        buf = fc.render_frame(spec, 160, 120, tuple(kf0["cameraPos"]), tuple(kf0["lookAt"]))
+        colors = {tuple(buf[i:i + 3]) for i in range(0, len(buf), 3)}
+        self.assertGreater(
+            len(colors), 10,
+            "frame 0 must show room geometry (walls/floor/desk/monitor), not a solid camera box",
+        )
+        # Camera entities contribute no primitives at all.
+        cam = next(e for e in spec["entities"] if e["kind"] == "camera")
+        self.assertEqual(fc._entity_primitives(cam), ([], []))
+        # JS previewer: entityPrims must give camera entities no solid faces.
+        if not HAS_NODE:
+            self.skipTest("node not installed")
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "p.html"
+            proc = run_cli("preview", str(SPECS["twin-studio"]), "--out", str(html_path))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            js = extract_js(html_path.read_text(encoding="utf-8"))
+            js_path = Path(tmp) / "preview.js"
+            js_path.write_text(js, encoding="utf-8")
+            shim_path = Path(tmp) / "shim.js"
+            shim_path.write_text(DOM_SHIM_JS, encoding="utf-8")
+            proc = subprocess.run(
+                ["node", str(shim_path), str(js_path)],
+                capture_output=True, timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            res = json.loads(proc.stdout.decode("utf-8"))
+            self.assertTrue(res["cameraEntFound"])
+            self.assertEqual(res["cameraPrimFaces"], 0)
+            self.assertEqual(res["cameraPrimSpheres"], 0)
 
     def test_preview_js_node_check(self):
         if not HAS_NODE:
@@ -651,6 +935,49 @@ class TestBlenderScript(unittest.TestCase):
                 (0.67, 0.67, 0.71, 1.0),
             )
 
+    def test_blender_script_executes_cleanly_with_mock_bpy(self):
+        # R2 defect regression: the world-setup block was spliced unindented
+        # inside def main(), pushing `world = ...` to module scope (NameError
+        # on `scene`) and letting `if density > 0.0:` swallow the entity loop.
+        # Exec the ENTIRE generated script against a mock bpy for all three
+        # track specs and verify the whole build actually happens.
+        for spec_key in ("twin-studio", "cinema-lab", "game-forge"):
+            with self.subTest(spec=spec_key), tempfile.TemporaryDirectory() as tmp:
+                script = Path(tmp) / "b.py"
+                proc = run_cli("blender-script", str(SPECS[spec_key]), "--out", str(script))
+                self.assertEqual(proc.returncode, 0, out(proc))
+                src = script.read_text(encoding="utf-8")
+                bpy = _exec_with_mock_bpy(src)  # raises on any NameError/exception
+                scene = bpy.context.scene
+                # World setup ran and attached to the scene.
+                self.assertIsNotNone(scene.world, spec_key)
+                self.assertTrue(scene.world.use_nodes, spec_key)
+                bg = scene.world.node_tree.nodes["Background"]
+                self.assertEqual(bg.inputs[1].default_value, 0.6)
+                self.assertIsNotNone(bg.inputs[0].default_value)
+                # Every entity from the spec exists as a built object.
+                with open(SPECS[spec_key], encoding="utf-8") as fh:
+                    spec = json.load(fh)
+                names = {o.name for o in bpy.data.objects}
+                for ent in spec["entities"]:
+                    self.assertIn(ent["name"], names, f"{spec_key}: missing entity {ent['name']}")
+                if spec_key == "twin-studio":
+                    floor = next(o for o in bpy.data.objects if o.name == "floor")
+                    # plane scale maps to horizontal XY with unit Z (Y-up -> Z-up)
+                    self.assertEqual(tuple(floor.scale), (10.0, 8.0, 1.0))
+                    cam = next(o for o in bpy.data.objects if o.name == "tour-camera")
+                    self.assertEqual(cam.type, "CAMERA")
+                if spec_key in ("twin-studio", "cinema-lab"):
+                    # Sequencer keyframes were inserted on the scene camera.
+                    self.assertIsNotNone(scene.camera, spec_key)
+                    self.assertGreater(len(scene.camera.keyframe_log), 0)
+                    self.assertTrue(
+                        all(isinstance(f, int) for _, f in scene.camera.keyframe_log)
+                    )
+                else:
+                    # arena-dash has no sequencer: setup_sequencer() -> None.
+                    self.assertIsNone(scene.camera)
+
     def test_stdout_byte_count_matches_file(self):
         # R1 defect regression: the printed byte count was len(str) chars;
         # it must equal the real on-disk UTF-8 byte size.
@@ -826,6 +1153,39 @@ class TestRenderPreviewPhase05(unittest.TestCase):
             self.assertEqual(stat.S_IMODE(target.stat().st_mode), 0o640)
             self.assertTrue((Path(tmp) / "rel.mp4").exists())
             self.assertEqual(len(list(Path(tmp).glob("*.tmp*"))), 0)
+
+    def test_render_out_and_gif_out_same_path_rejected(self):
+        # R2 defect regression: --out and --gif-out pointing at the same path
+        # (directly or via a symlink) used to let the GIF install clobber the
+        # MP4. Must fail cleanly before ffmpeg runs or any file is created.
+        with tempfile.TemporaryDirectory() as tmp:
+            # Direct same path (file does not exist yet).
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", str(Path(tmp) / "r.mp4"), "--gif-out", str(Path(tmp) / "r.mp4"),
+                "--scale", "120", "--max-frames", "12",
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("--out and --gif-out must be different paths", err(proc))
+            self.assertNotIn("Traceback", out(proc))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
+            # Symlink variant: link.gif resolves to the very same r.mp4.
+            target = Path(tmp) / "r.mp4"
+            target.write_bytes(b"OLD")
+            lnk = Path(tmp) / "link.gif"
+            lnk.symlink_to(target)
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", str(target), "--gif-out", str(lnk),
+                "--scale", "120", "--max-frames", "12",
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("--out and --gif-out must be different paths", err(proc))
+            self.assertNotIn("Traceback", out(proc))
+            self.assertEqual(target.read_bytes(), b"OLD")  # untouched
+            self.assertTrue(lnk.is_symlink())
+            self.assertEqual(sorted(p.name for p in Path(tmp).iterdir()), ["link.gif", "r.mp4"])
 
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
     def test_no_tmp_leaks(self):
