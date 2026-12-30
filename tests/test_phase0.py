@@ -577,5 +577,78 @@ class TestAdversarialFuzz(unittest.TestCase):
             self.assert_no_traceback(proc)
 
 
+class TestRound2Regressions(unittest.TestCase):
+    def test_scale_whx_bounds_enforced(self):
+        for bad in ("99999x99999", "0x0", "1x1", "15x16", "16x2000", "30000x30000"):
+            for dry in (True, False):
+                with tempfile.TemporaryDirectory() as tmp:
+                    args = [
+                        "render-preview", str(SPECS["cinema-lab"]),
+                        "--out", str(Path(tmp) / "x.mp4"), "--scale", bad,
+                    ]
+                    if dry:
+                        args.append("--dry-run")
+                    proc = run_cli(*args)
+                    self.assertEqual(proc.returncode, 1, f"--scale {bad!r} dry={dry}: {out(proc)}")
+                    self.assertIn("ERROR:", err(proc))
+                    self.assertIn("invalid --scale", err(proc))
+                    self.assertNotIn("Traceback", out(proc))
+        proc = run_cli(
+            "render-preview", str(SPECS["cinema-lab"]),
+            "--out", "/tmp/never-created-whx.mp4", "--scale", "320x240", "--dry-run",
+        )
+        self.assertEqual(proc.returncode, 0, out(proc))
+        plan = json.loads(proc.stdout.decode("utf-8"))
+        self.assertEqual(plan["resolution"], [320, 240])
+
+    def test_compile_dir_inner_symlink_preserved(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            t2 = root / "t2"
+            t2.write_text("OLD", encoding="utf-8")
+            os.chmod(t2, 0o640)
+            outd = root / "outd"
+            outd.mkdir()
+            link = outd / "arena-dash.talos"
+            link.symlink_to("../t2")
+            proc = run_cli("compile-talos-stub", str(SPECS["game-forge"]), "--out", str(outd))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            self.assertTrue(link.is_symlink())
+            self.assertEqual(link.readlink(), Path("../t2"))
+            ir = t2.read_text(encoding="utf-8")
+            self.assertIn('scene "arena-dash"', ir)
+            self.assertNotEqual(ir, "OLD")
+            self.assertEqual(stat.S_IMODE(t2.stat().st_mode), 0o640)
+            self.assertTrue((outd / "arena-dash.controller.ts").exists())
+
+    def test_compile_single_file_symlink_extensionless_target(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            t3 = root / "t3"
+            t3.write_text("OLD", encoding="utf-8")
+            os.chmod(t3, 0o640)
+            lnk = root / "x.talos"
+            lnk.symlink_to(t3)
+            proc = run_cli("compile-talos-stub", str(SPECS["cinema-lab"]), "--out", str(lnk))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            self.assertTrue(lnk.is_symlink())
+            self.assertEqual(lnk.readlink(), t3)
+            ir = t3.read_text(encoding="utf-8")
+            self.assertIn('scene "orbit-teaser"', ir)
+            self.assertNotEqual(ir, "OLD")
+            self.assertEqual(stat.S_IMODE(t3.stat().st_mode), 0o640)
+
+    def test_compile_out_existing_plain_file_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            plain = Path(tmp) / "plainfile"
+            plain.write_text("X", encoding="utf-8")
+            proc = run_cli("compile-talos-stub", str(SPECS["game-forge"]), "--out", str(plain))
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
+            self.assertIn("not a directory", err(proc))
+            self.assertNotIn("FileExistsError", out(proc))
+            self.assertNotIn("Traceback", out(proc))
+
+
 if __name__ == "__main__":
     unittest.main()

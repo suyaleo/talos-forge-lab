@@ -1034,12 +1034,14 @@ def _strict_scale(raw: str) -> str:
     if m:
         val = int(m.group())
         if not (16 <= val <= 1920):
-            raise ForgeError("invalid --scale: expected integer in 16..1920")
+            raise ForgeError("invalid --scale: expected W (16..1920) or WxH (16..1920 each)")
         return m.group()
     m = re.fullmatch(r"([0-9]{1,5})[xX]([0-9]{1,5})", raw, re.ASCII)
     if m:
-        return f"{int(m.group(1))}x{int(m.group(2))}"
-    raise ForgeError("invalid --scale: expected integer in 16..1920")
+        w, h = int(m.group(1)), int(m.group(2))
+        if 16 <= w <= 1920 and 16 <= h <= 1920:
+            return f"{w}x{h}"
+    raise ForgeError("invalid --scale: expected W (16..1920) or WxH (16..1920 each)")
 
 
 def _strict_max_frames(raw: str) -> int:
@@ -1288,14 +1290,27 @@ def cmd_compile(args) -> int:
         raise ForgeError("spec validation failed:\n  - " + "\n  - ".join(errors))
     ir_text = build_talos_ir(data)
     ts_text = build_ts_scaffold(data)
+    raw = Path(_expanduser_strict(args.out, "--out"))
     out = _resolve_write_target(args.out)
-    if out.suffix == "" or out.is_dir():
-        base = out if out.suffix == "" else out
-        talos_path = base / f"{data['id']}.talos"
-        ts_path = base / f"{data['id']}.controller.ts"
+    # Mode is decided by the ORIGINAL --out suffix (pre-resolve), so a
+    # suffix-less symlink pointing at a plain file still means single-file mode.
+    if out.is_dir():
+        directory_mode = True
+    elif raw.suffix != "":
+        directory_mode = False
+    elif raw.is_symlink() and out.exists():
+        directory_mode = False
+    else:
+        if out.exists():
+            raise ForgeError("output path exists and is not a directory")
+        directory_mode = True
+    if directory_mode:
+        # Resolve each derived path so inner symlinks survive os.replace.
+        talos_path = _resolve_write_target(str(out / f"{data['id']}.talos"))
+        ts_path = _resolve_write_target(str(out / f"{data['id']}.controller.ts"))
     else:
         talos_path = out
-        ts_path = out.with_name(out.stem + ".controller.ts")
+        ts_path = _resolve_write_target(str(out.with_name(out.stem + ".controller.ts")))
     _atomic_write(talos_path, ir_text.encode("utf-8"))
     _atomic_write(ts_path, ts_text.encode("utf-8"))
     print(f"OK talos stub written: {talos_path}, {ts_path}")
@@ -1348,8 +1363,14 @@ def main(argv=None) -> int:
     except ForgeError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 1
-    except (OSError, ValueError, RecursionError, UnicodeEncodeError, MemoryError) as exc:
-        print(f"ERROR: {type(exc).__name__}: {exc}", file=sys.stderr)
+    except MemoryError:
+        print("ERROR: out of memory", file=sys.stderr)
+        return 1
+    except OSError as exc:
+        print(f"ERROR: I/O error ({exc.strerror or 'operation failed'})", file=sys.stderr)
+        return 1
+    except (ValueError, RecursionError, UnicodeEncodeError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
         return 1
 
 
