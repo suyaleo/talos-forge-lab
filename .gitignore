@@ -1,0 +1,34 @@
+# Secrets & local env
+.env
+.env.*
+*.key
+*.pem
+talos-license*
+
+# Build & render outputs (never commit large binaries)
+build/
+dist/
+outputs/
+renders/
+*.mp4
+*.mov
+*.mkv
+*.exr
+*.blend1
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+
+# Node / TypeScript
+node_modules/
+.vite/
+
+# Rust / Talos cache
+target/
+.talos-cache/
+
+# OS / Editor
+.DS_Store
+Thumbs.db

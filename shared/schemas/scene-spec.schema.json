@@ -1,0 +1,157 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/suyaleo/talos-forge-lab/shared/schemas/scene-spec.schema.json",
+  "title": "Talos Forge Lab Engine-Agnostic Scene Spec",
+  "description": "Shared declarative 3D scene, camera sequencer, and verification contract across Track A (game-forge), Track B (cinema-lab), and Track C (twin-studio). Compiles to Web/Three.js in Phase 0 and Talos (.talos + TS + Argus) in Phase 1+.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["version", "id", "track", "title", "environment", "entities"],
+  "properties": {
+    "version": {
+      "type": "string",
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,63}$"
+    },
+    "track": {
+      "type": "string",
+      "enum": ["game-forge", "cinema-lab", "twin-studio"]
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 120
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sky"],
+      "properties": {
+        "sky": {
+          "type": "string",
+          "enum": ["clear-day", "sunset", "night", "overcast", "studio"]
+        },
+        "weather": {
+          "type": "string",
+          "enum": ["none", "rain", "fog", "snow"]
+        },
+        "ocean": {
+          "type": "boolean",
+          "default": false
+        },
+        "gravity": {
+          "type": "number",
+          "default": -9.81
+        }
+      }
+    },
+    "entities": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["name", "kind", "position"],
+        "properties": {
+          "name": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["primitive", "gltf", "light", "camera", "spawn", "goal", "poi"]
+          },
+          "shape": {
+            "type": "string",
+            "enum": ["box", "sphere", "plane", "cylinder", "capsule"]
+          },
+          "assetPath": { "type": "string" },
+          "position": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "rotationDeg": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "scale": {
+            "type": "array",
+            "items": { "type": "number" },
+            "minItems": 3,
+            "maxItems": 3
+          },
+          "color": {
+            "type": "string",
+            "pattern": "^#[0-9a-fA-F]{6}$"
+          },
+          "physics": {
+            "type": "string",
+            "enum": ["none", "static", "dynamic", "kinematic"]
+          },
+          "tags": {
+            "type": "array",
+            "items": { "type": "string", "minLength": 1 }
+          }
+        }
+      }
+    },
+    "sequencer": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["durationSec", "fps", "keyframes"],
+      "properties": {
+        "durationSec": { "type": "number", "exclusiveMinimum": 0, "maximum": 600 },
+        "fps": { "type": "integer", "minimum": 12, "maximum": 120 },
+        "resolution": {
+          "type": "string",
+          "enum": ["1080x1920", "1920x1080", "1280x720", "1080x1080"]
+        },
+        "keyframes": {
+          "type": "array",
+          "minItems": 2,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["t", "cameraPos", "lookAt"],
+            "properties": {
+              "t": { "type": "number", "minimum": 0 },
+              "cameraPos": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "lookAt": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3
+              }
+            }
+          }
+        }
+      }
+    },
+    "playtestAssertions": {
+      "type": "array",
+      "description": "Deterministic assertions checked by Argus / headless playtester in Phase 1+.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "description", "kind"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "description": { "type": "string", "minLength": 1 },
+          "kind": {
+            "type": "string",
+            "enum": ["reach_goal", "no_fall_through", "fps_floor", "screenshot_diff", "no_collision_trap"]
+          },
+          "timeoutSec": { "type": "number", "exclusiveMinimum": 0, "maximum": 300 }
+        }
+      }
+    }
+  }
+}
