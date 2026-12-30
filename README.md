@@ -39,7 +39,7 @@ python3 scripts/forge_ctl.py render-preview tracks/cinema-lab/specs/orbit-teaser
 # 4) Phase 1 Talos 전환용 결정론적 .talos IR + TypeScript 스캐폴드 (동일 입력 → 바이트 동일)
 python3 scripts/forge_ctl.py compile-talos-stub tracks/game-forge/specs/arena-dash.scene.json --out /tmp/talos-stub/
 
-# 테스트 (49건: 스키마 위반 거부, XSS 이스케이프, 실제 MP4 렌더, 상대경로/심볼릭 링크 원자적 쓰기, 결정론적 컴파일, 적대적 퍼징)
+# 테스트 (53건: 스키마 위반 거부, XSS 이스케이프, 실제 MP4 렌더, 상대경로/심볼릭 링크 원자적 쓰기, 결정론적 컴파일, 적대적 퍼징)
 python3 -m unittest discover -s tests -v
 ```
 
