@@ -14,7 +14,7 @@
 - `scripts/forge_ffmpeg.py` — Phase 0.5 멀티클립 릴 합성: 정규 해상도/FPS + cut/fade(xfade) + HUD/AAC
 - `tracks/*/specs/*.scene.json` — 트랙별 실전 샘플 씬 스펙 (`validate --all` 대상)
 - `tests/test_phase0.py` — Phase 0: 스키마 검증·XSS 이스케이프·MP4 렌더·결정론적 컴파일·적대적 퍼징 테스트 (53건)
-- `tests/test_phase05.py` — Phase 0.5: 스튜디오 프리뷰어(node --check)·bpy 브리지(ast.parse+주입 퍼징)·MP4/AAC/GIF/릴 ffprobe·결정론성·적대적 퍼징 테스트 (38건)
+- `tests/test_phase05.py` — Phase 0.5: 스튜디오 프리뷰어(node --check·DOM shim 카메라 동작)·bpy 브리지(ast.parse+주입 퍼징·Y-up 변환)·MP4/AAC/GIF/릴 ffprobe·5x7 HUD·결정론성·적대적 퍼징 테스트 (46건)
 
 ## Verification Commands
 변경 후 아래 검증을 모두 실행합니다 (커밋·푸시 전 필수 통과 기준):

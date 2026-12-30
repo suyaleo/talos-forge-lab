@@ -1030,81 +1030,81 @@ def render_frame(spec, w, h, cam_pos, look_at) -> bytes:
 # 5x7 bitmap HUD (pure Python, no fontconfig / drawtext injection surface)
 # ---------------------------------------------------------------------------
 
-HUD_FONT = {
-    " ": "00000000000000000000000000000000000",
-    "0": "01110100011001110101110011000101110",
-    "1": "00100011000010000100001000010001110",
-    "2": "01110100010000100010001000100011111",
-    "3": "11111000100010000010000011000101110",
-    "4": "00010001100101010010111110001000010",
-    "5": "11111100001111000001000011000101110",
-    "6": "01110100011000011110100011000101110",
-    "7": "11111000010001000100010000100001000",
-    "8": "01110100011000101110100011000101110",
-    "9": "01110100011000101111000010001001100",
-    "A": "01110100011000111111100011000110001",
-    "B": "11110100011000111110100011000111110",
-    "C": "01110100011000010000100001000101110",
-    "D": "11110100011000110001100011000111110",
-    "E": "11111100001000011110100001000011111",
-    "F": "11111100001000011110100001000010000",
-    "G": "01110100011000010111100011000101111",
-    "H": "10001100011000111111100011000110001",
-    "I": "01110001000010000100001000010001110",
-    "J": "00111000100001000010000101001001100",
-    "K": "10001100101010011000101001001010001",
-    "L": "10000100001000010000100001000011111",
-    "M": "10001110111010110101100011000110001",
-    "N": "10001110011010110011100011000110001",
-    "O": "01110100011000110001100011000101110",
-    "P": "11110100011000111110100001000010000",
-    "Q": "01110100011000110001101011001001101",
-    "R": "11110100011000111110101001001010001",
-    "S": "01111100001000001110000010000111110",
-    "T": "11111001000010000100001000010000100",
-    "U": "10001100011000110001100011000101110",
-    "V": "10001100011000110001100010101000100",
-    "W": "10001100011000110101101011101110001",
-    "X": "10001100010101000100010101000110001",
-    "Y": "10001100010101000100001000010000100",
-    "Z": "11111000010001000100010001000011111",
-    "-": "00000000000000011111000000000000000",
-    ".": "00000000000000000000000000110001100",
-    "/": "00001000100001000100010000100010000",
-    "_": "00000000000000000000000000000011111",
-    "[": "01110010000100001000010000100001110",
-    "]": "11100001000010000100001000010011100",
-    "=": "00000000001111100000111110000000000",
-    "+": "00000001000010011111001000010000000"
-}
-
-HUD_UPPER = {
-    "A": "E", "B": "F", "C": "G", "D": "H", "I": "I", "J": "J", "K": "K", "L": "L",
-    "M": "M", "N": "N", "O": "O", "P": "P", "Q": "Q", "R": "R", "S": "S", "T": "T",
-    "U": "U", "V": "V", "W": "W", "X": "X", "Y": "Y", "Z": "Z",
+HUD_FONT_5X7 = {
+    "0": (".###.", "#...#", "#..##", "#.#.#", "##..#", "#...#", ".###."),
+    "1": ("..#..", ".##..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "2": (".###.", "#...#", "....#", "...#.", "..#..", ".#...", "#####"),
+    "3": ("#####", "...#.", "..#..", "...#.", "....#", "#...#", ".###."),
+    "4": ("...##", "..#.#", ".#..#", "#...#", "#####", "...#.", "...#."),
+    "5": ("#####", "#....", "#....", "####.", "....#", "#...#", ".###."),
+    "6": ("..##.", ".#...", "#....", "####.", "#...#", "#...#", ".###."),
+    "7": ("#####", "....#", "...#.", "..#..", ".#...", ".#...", ".#..."),
+    "8": (".###.", "#...#", "#...#", ".###.", "#...#", "#...#", ".###."),
+    "9": (".###.", "#...#", "#...#", ".####", "....#", "...#.", ".##.."),
+    "A": (".###.", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "B": ("####.", "#...#", "#...#", "####.", "#...#", "#...#", "####."),
+    "C": (".###.", "#...#", "#....", "#....", "#....", "#...#", ".###."),
+    "D": ("####.", "#...#", "#...#", "#...#", "#...#", "#...#", "####."),
+    "E": ("#####", "#....", "#....", "####.", "#....", "#....", "#####"),
+    "F": ("#####", "#....", "#....", "####.", "#....", "#....", "#...."),
+    "G": (".###.", "#...#", "#....", "#..##", "#...#", "#...#", ".###."),
+    "H": ("#...#", "#...#", "#...#", "#####", "#...#", "#...#", "#...#"),
+    "I": (".###.", "..#..", "..#..", "..#..", "..#..", "..#..", ".###."),
+    "J": ("..###", "...#.", "...#.", "...#.", "...#.", "#..#.", ".##.."),
+    "K": ("#...#", "#..#.", "#.#..", "##...", "#.#..", "#..#.", "#...#"),
+    "L": ("#....", "#....", "#....", "#....", "#....", "#....", "#####"),
+    "M": ("#...#", "##.##", "#.#.#", "#.#.#", "#...#", "#...#", "#...#"),
+    "N": ("#...#", "##..#", "#.#.#", "#..##", "#...#", "#...#", "#...#"),
+    "O": (".###.", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "P": ("####.", "#...#", "#...#", "####.", "#....", "#....", "#...."),
+    "Q": (".###.", "#...#", "#...#", "#...#", "#.#.#", "#..#.", ".##.#"),
+    "R": ("####.", "#...#", "#...#", "####.", "#.#..", "#..#.", "#...#"),
+    "S": (".####", "#....", "#....", ".###.", "....#", "....#", "####."),
+    "T": ("#####", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
+    "U": ("#...#", "#...#", "#...#", "#...#", "#...#", "#...#", ".###."),
+    "V": ("#...#", "#...#", "#...#", "#...#", "#...#", ".#.#.", "..#.."),
+    "W": ("#...#", "#...#", "#...#", "#.#.#", "#.#.#", "##.##", "#...#"),
+    "X": ("#...#", "#...#", ".#.#.", "..#..", ".#.#.", "#...#", "#...#"),
+    "Y": ("#...#", "#...#", ".#.#.", "..#..", "..#..", "..#..", "..#.."),
+    "Z": ("#####", "....#", "...#.", "..#..", ".#...", "#....", "#####"),
+    " ": (".....", ".....", ".....", ".....", ".....", ".....", "....."),
+    "-": (".....", ".....", ".....", "#####", ".....", ".....", "....."),
+    "_": (".....", ".....", ".....", ".....", ".....", ".....", "#####"),
+    ".": (".....", ".....", ".....", ".....", ".....", ".##..", ".##.."),
+    ":": (".....", ".##..", ".##..", ".....", ".##..", ".##..", "....."),
+    "/": ("....#", "....#", "...#.", "..#..", ".#...", "#....", "#...."),
+    "|": ("..#..", "..#..", "..#..", "..#..", "..#..", "..#..", "..#.."),
 }
 
 
-def _hud_glyph(ch: str) -> str:
-    up = ch.upper()
-    if up in HUD_UPPER:
-        ch = HUD_UPPER[up]
-    return HUD_FONT.get(ch, HUD_FONT["-"])
+def _hud_glyph(ch: str) -> tuple:
+    """7 rows of 5 '#'/'.' chars; unknown chars render as '-'."""
+    return HUD_FONT_5X7.get(ch.upper(), HUD_FONT_5X7["-"])
 
 
 def draw_hud(buf, w, h, lines) -> None:
-    """Burn a crisp 5x7 bitmap HUD (scaled 2x) top-left onto an RGB buffer."""
+    """Burn a crisp 5x7 bitmap HUD (scaled 2x) as bright white glyphs on a
+    dark translucent-looking banner across the top of an RGB buffer."""
     scale = 2 if h >= 240 else 1
     cw, chh = 5 * scale + scale, 7 * scale + scale  # cell + 1px gap
     pad = 4 * scale
+    banner_h = min(h, pad + len(lines) * chh + pad)
+    for y in range(banner_h):
+        off = y * w * 3
+        for x in range(w):
+            i = off + x * 3
+            buf[i] = 18
+            buf[i + 1] = 22
+            buf[i + 2] = 30
     for li, line in enumerate(lines):
         x0 = pad
         y0 = pad + li * chh
         for ci, ch in enumerate(line):
             glyph = _hud_glyph(ch)
             for gy in range(7):
+                row = glyph[gy]
                 for gx in range(5):
-                    if glyph[gy * 5 + gx] != "1":
+                    if row[gx] != "#":
                         continue
                     px = x0 + ci * cw + gx * scale
                     py = y0 + gy * scale
@@ -1113,16 +1113,9 @@ def draw_hud(buf, w, h, lines) -> None:
                             xx, yy = px + sx, py + sy
                             if 0 <= xx < w and 0 <= yy < h:
                                 i = (yy * w + xx) * 3
-                                buf[i] = 20
-                                buf[i + 1] = 20
-                                buf[i + 2] = 20
-                                i += 1
-                                buf[i] = 235
-                                buf[i + 1] = 235
-                                buf[i + 2] = 235
-                                buf[i] = 20
-                                buf[i + 1] = 20
-                                buf[i + 2] = 20
+                                buf[i] = 245
+                                buf[i + 1] = 245
+                                buf[i + 2] = 245
 
 
 def _timecode(n_frames: int, fps: int) -> str:
@@ -1217,9 +1210,7 @@ def _html_escape(s: str) -> str:
     )
 
 
-PREVIEW_JS = r""""use strict";
-const SCENE=JSON.parse(document.getElementById('scene-data').textContent);
-const cv=document.getElementById('c'),ctx=cv.getContext('2d');
+PREVIEW_JS = r"""const cv=document.getElementById('c'),ctx=cv.getContext('2d');
 let W=innerWidth,H=innerHeight;cv.width=W;cv.height=H;
 addEventListener('resize',()=>{W=innerWidth;H=innerHeight;cv.width=W;cv.height=H;draw();});
 const SKY={'clear-day':[[120,190,240],[205,232,248]],'sunset':[[255,140,66],[58,30,92]],'night':[[8,10,38],[32,34,74]],'overcast':[[158,160,170],[212,214,220]],'studio':[[38,38,48],[92,92,104]]};
@@ -1257,14 +1248,15 @@ else r={f:boxF(p,s,col),s:[]};
 r.rot=e.rotationDeg||null;
 return rotAll(r,p);}
 let orbit={theta:0.7,phi:1.1,dist:18,target:[0,1,0]};
-let freefly=false,ffpos=[0,3,14],ffyaw=-Math.PI/2,ffpitch=0;
-const keys={};
+let camMode=SCENE.sequencer?'sequencer':'orbit';
+let ffpos=[0,3,14],ffyaw=-Math.PI/2,ffpitch=0;
+const keysDown=new Set();
 let showGrid=true,showAxes=false,wireframe=false,showPath=false;
 let selEntity=null,kindFilter='all';
 let playing=false,tCur=0,playSpeed=1,loopOn=true,interp='linear';
 let lastTs=0;
 let dragLook=false,lx=0,ly=0;
-cv.addEventListener('mousedown',e=>{dragging=true;dragLook=freefly;lx=e.clientX;ly=e.clientY;cv.style.cursor='grabbing';});
+cv.addEventListener('mousedown',e=>{if(camMode==='sequencer')setOrbitMode();dragging=true;dragLook=(camMode==='freefly');lx=e.clientX;ly=e.clientY;cv.style.cursor='grabbing';});
 let dragging=false;
 addEventListener('mouseup',()=>{dragging=false;dragLook=false;cv.style.cursor='grab';});
 addEventListener('mousemove',e=>{if(!dragging)return;
@@ -1272,19 +1264,22 @@ const dx=(e.clientX-lx)*0.005,dy=(e.clientY-ly)*0.005;lx=e.clientX;ly=e.clientY;
 if(dragLook){ffyaw+=dx;ffpitch=Math.max(-1.5,Math.min(1.5,ffpitch-dy*2));}
 else{orbit.theta+=dx;orbit.phi=Math.max(0.05,Math.min(3.0,orbit.phi-dy));}
 if(!playing)draw();});
-cv.addEventListener('wheel',e=>{e.preventDefault();orbit.dist=Math.max(1,Math.min(200,orbit.dist*(e.deltaY>0?1.1:0.9)));if(!playing)draw();},{passive:false});
-addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;
-if(e.key.toLowerCase()==='f'){freefly=!freefly;document.getElementById('modebtn').textContent=freefly?'mode: free-fly (F)':'mode: orbit (F)';}});
-addEventListener('keyup',e=>{keys[e.key.toLowerCase()]=false;});
-function flyStep(dt){const sp=(keys['shift']?16:5)*dt;
+cv.addEventListener('wheel',e=>{e.preventDefault();setOrbitMode();orbit.dist=Math.max(1,Math.min(200,orbit.dist*(e.deltaY>0?1.1:0.9)));draw();},{passive:false});
+const CODE2KEY={KeyW:'w',KeyA:'a',KeyS:'s',KeyD:'d',KeyQ:'q',KeyE:'e',KeyF:'f',ShiftLeft:'shift',ShiftRight:'shift'};
+function normKey(e){return CODE2KEY[e.code]||((e.key||'').toLowerCase());}
+addEventListener('keydown',e=>{const k=normKey(e);if(k)keysDown.add(k);
+if(k==='f')toggleFreeFly();
+else if(camMode==='freefly')ensureLoop();});
+addEventListener('keyup',e=>{const k=normKey(e);if(k)keysDown.delete(k);});
+function flyStep(dt){const sp=(keysDown.has('shift')?16:5)*dt;
 const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];
 const rt=norm(cross(fw,[0,1,0]));
-if(keys['w'])ffpos=add(ffpos,mul(fw,sp));
-if(keys['s'])ffpos=sub(ffpos,mul(fw,sp));
-if(keys['a'])ffpos=sub(ffpos,mul(rt,sp));
-if(keys['d'])ffpos=add(ffpos,mul(rt,sp));
-if(keys['q'])ffpos[1]-=sp;
-if(keys['e'])ffpos[1]+=sp;}
+if(keysDown.has('w'))ffpos=add(ffpos,mul(fw,sp));
+if(keysDown.has('s'))ffpos=sub(ffpos,mul(fw,sp));
+if(keysDown.has('a'))ffpos=sub(ffpos,mul(rt,sp));
+if(keysDown.has('d'))ffpos=add(ffpos,mul(rt,sp));
+if(keysDown.has('q'))ffpos[1]-=sp;
+if(keysDown.has('e'))ffpos[1]+=sp;}
 function kfs(){return (SCENE.sequencer&&SCENE.sequencer.keyframes||[]).slice().sort((a,b)=>a.t-b.t);}
 function catmull(p0,p1,p2,p3,u){return 0.5*((2*p1)+(p2-p0)*u+(2*p0-5*p1+4*p2-p3)*u*u+(3*p1-p0-3*p2+p3)*u*u*u);}
 function camAt(t){const K=kfs();if(!K.length)return null;if(t<=K[0].t)return[K[0].cameraPos,K[0].lookAt];if(t>=K[K.length-1].t)return[K[K.length-1].cameraPos,K[K.length-1].lookAt];
@@ -1295,8 +1290,8 @@ return[p1.cameraPos.map((v,j)=>catmull(p0.cameraPos[j],v,p2.cameraPos[j],p3.came
 for(let i=0;i<K.length-1;i++){const a=K[i],b=K[i+1];if(a.t<=t&&t<=b.t){const u=(t-a.t)/((b.t-a.t)||1);return[a.cameraPos.map((v,j)=>v+(b.cameraPos[j]-v)*u),a.lookAt.map((v,j)=>v+(b.lookAt[j]-v)*u)];}}
 return[K[K.length-1].cameraPos,K[K.length-1].lookAt];}
 const tl=document.getElementById('tl'),btn=document.getElementById('play'),tn=document.getElementById('tn');
-if(btn)btn.onclick=()=>{playing=!playing;btn.textContent=playing?'pause':'play';if(playing){lastTs=0;requestAnimationFrame(tick);}};
-if(tl)tl.oninput=()=>{tCur=parseFloat(tl.value);tn.textContent='t='+tCur.toFixed(2)+'s';draw();};
+if(btn)btn.onclick=()=>{playing=!playing;btn.textContent=playing?'pause':'play';if(playing){camMode='sequencer';modeLabel();ensureLoop();}};
+if(tl)tl.oninput=()=>{camMode='sequencer';modeLabel();tCur=parseFloat(tl.value);if(tn)tn.textContent='t='+tCur.toFixed(2)+'s';draw();};
 function setSpeed(v){playSpeed=v;for(const b of document.querySelectorAll('.spd'))b.textContent=(b.textContent===v+'x'?'●':'')+v+'x';}
 for(const b of document.querySelectorAll('.spd'))b.onclick=()=>setSpeed(parseFloat(b.dataset.v));
 const ib=document.getElementById('interp');if(ib)ib.onclick=()=>{interp=ib.dataset.on==='smooth'?'linear':'smooth';ib.dataset.on=interp;ib.textContent='interp: '+interp;};
@@ -1305,11 +1300,27 @@ const gb=document.getElementById('gridbtn');if(gb)gb.onclick=()=>{showGrid=!show
 const ab=document.getElementById('axesbtn');if(ab)ab.onclick=()=>{showAxes=!showAxes;draw();};
 const wb=document.getElementById('wirebtn');if(wb)wb.onclick=()=>{wireframe=!wireframe;draw();};
 const pb=document.getElementById('pathbtn');if(pb)pb.onclick=()=>{showPath=!showPath;draw();};
-const mb=document.getElementById('modebtn');if(mb)mb.onclick=()=>{freefly=!freefly;mb.textContent=freefly?'mode: free-fly (F)':'mode: orbit (F)';};
+const mb=document.getElementById('modebtn');
+function modeLabel(){if(mb)mb.textContent=camMode==='freefly'?'mode: free-fly (F)':(camMode==='sequencer'?'mode: sequencer':'mode: orbit (F)');}
+function currentCam(){if(camMode==='freefly'){const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];return[ffpos.slice(),add(ffpos.slice(),fw)];}
+if(camMode==='sequencer'&&SCENE.sequencer){const c=camAt(tCur);if(c)return c;}
+const t=orbit.target,d=orbit.dist;
+return[[t[0]+d*Math.sin(orbit.phi)*Math.sin(orbit.theta),t[1]+d*Math.cos(orbit.phi),t[2]+d*Math.sin(orbit.phi)*Math.cos(orbit.theta)],t];}
+function syncOrbitFromCam(){const c=currentCam();const off=sub(c[0],c[1]);const d=Math.hypot(off[0],off[1],off[2])||0.001;
+orbit.target=c[1].slice();orbit.dist=Math.max(1,Math.min(200,d));
+orbit.phi=Math.max(0.05,Math.min(3.0,Math.acos(Math.max(-1,Math.min(1,off[1]/d)))));
+orbit.theta=Math.atan2(off[0],off[2]);}
+function syncFreeFlyFromCam(){const c=currentCam();const fw=norm(sub(c[1],c[0]));
+ffpos=c[0].slice();ffyaw=Math.atan2(fw[2],fw[0]);
+ffpitch=Math.max(-1.5,Math.min(1.5,Math.asin(Math.max(-1,Math.min(1,fw[1])))));}
+function setOrbitMode(){if(camMode!=='orbit')syncOrbitFromCam();camMode='orbit';playing=false;if(btn)btn.textContent='play';modeLabel();draw();}
+function setFreeFlyMode(){syncFreeFlyFromCam();camMode='freefly';playing=false;if(btn)btn.textContent='play';modeLabel();ensureLoop();draw();}
+function toggleFreeFly(){if(camMode==='freefly')setOrbitMode();else setFreeFlyMode();}
+if(mb)mb.onclick=toggleFreeFly;
 const snap=document.getElementById('snapbtn');if(snap)snap.onclick=()=>{const a=document.createElement('a');a.download=(SCENE.id||'scene')+'-snapshot.png';a.href=cv.toDataURL('image/png');a.click();};
 const kf=document.getElementById('kindfilter');
 function teleportTo(p){orbit.target=[p[0],p[1],p[2]];orbit.dist=6;orbit.theta=0.7;orbit.phi=1.1;
-freefly=false;ffpos=[p[0],p[1]+1.5,p[2]+4];if(mb)mb.textContent='mode: orbit (F)';}
+ffpos=[p[0],p[1]+1.5,p[2]+4];camMode='orbit';playing=false;if(btn)btn.textContent='play';modeLabel();draw();}
 function buildEntityList(){const ul=document.getElementById('entlist');while(ul.firstChild)ul.removeChild(ul.firstChild);
 const ents=SCENE.entities||[];
 for(let i=0;i<ents.length;i++){const e=ents[i];
@@ -1333,19 +1344,23 @@ for(let k=-6;k<=6;k++){const c=k*step;
 f.push([[[c-wdt,0.002,-half],[c+wdt,0.002,-half],[c+wdt,0.002,half],[c-wdt,0.002,half]],[105,112,122]]);
 f.push([[[ -half,0.002,c-wdt],[half,0.002,c-wdt],[half,0.002,c+wdt],[-half,0.002,c+wdt]],[105,112,122]]);}
 return f;}
-function tick(ts){if(!playing)return;const dt=lastTs?(ts-lastTs)/1000:0;lastTs=ts;tCur+=dt*playSpeed;
-const dur=SCENE.sequencer?SCENE.sequencer.durationSec:1;
+let loopRunning=false;
+function ensureLoop(){if(loopRunning)return;loopRunning=true;lastTs=0;requestAnimationFrame(frameLoop);}
+function frameLoop(ts){const active=playing||(camMode==='freefly'&&keysDown.size>0);
+if(!active){loopRunning=false;lastTs=0;return;}
+let dt=lastTs?(ts-lastTs)/1000:1/60;lastTs=ts;dt=Math.max(0.005,Math.min(0.1,dt));
+if(playing&&SCENE.sequencer){tCur+=dt*playSpeed;const dur=SCENE.sequencer.durationSec||1;
 if(tCur>dur){if(loopOn)tCur=0;else{tCur=dur;playing=false;if(btn)btn.textContent='play';}}
-if(tl)tl.value=tCur;if(tn)tn.textContent='t='+tCur.toFixed(2)+'s';draw();requestAnimationFrame(tick);}
+if(tl)tl.value=tCur;if(tn)tn.textContent='t='+tCur.toFixed(2)+'s';}
+if(camMode==='freefly')flyStep(dt);
+draw();requestAnimationFrame(frameLoop);}
 function draw(){
-if(freefly&&playing===false&&!dragging)flyStep(1/60);
 const g=ctx.createLinearGradient(0,0,0,H);const sk=SKY[(SCENE.environment&&SCENE.environment.sky)||'clear-day']||SKY['clear-day'];
 g.addColorStop(0,'rgb('+sk[0]+')');g.addColorStop(1,'rgb('+((SCENE.environment&&SCENE.environment.ocean)?'29,53,87':sk[1])+')');
 ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
 let camPos,camLook;
-const seqActive=SCENE.sequencer&&(playing||tl);
-if(seqActive){const c=camAt(tCur);if(c){camPos=c[0];camLook=c[1];}}
-if(freefly&&!seqActive){camPos=ffpos.slice();const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];camLook=add(camPos,fw);}
+if(camMode==='sequencer'&&SCENE.sequencer){const c=camAt(tCur);if(c){camPos=c[0];camLook=c[1];}}
+if(camMode==='freefly'){camPos=ffpos.slice();const fw=[Math.cos(ffpitch)*Math.cos(ffyaw),Math.sin(ffpitch),Math.cos(ffpitch)*Math.sin(ffyaw)];camLook=add(camPos,fw);}
 if(!camPos){const t=orbit.target,d=orbit.dist;camPos=[t[0]+d*Math.sin(orbit.phi)*Math.sin(orbit.theta),t[1]+d*Math.cos(orbit.phi),t[2]+d*Math.sin(orbit.phi)*Math.cos(orbit.theta)];camLook=t;}
 const fwd=norm(sub(camLook,camPos)),right=norm(cross(fwd,[0,1,0])),up=cross(right,fwd);
 const focal=(H/2)/Math.tan(Math.PI/6),near=0.05;
@@ -1392,9 +1407,10 @@ const n=weather==='rain'?120:80;let seed=12345;function rnd(){seed=(seed*1103515
 for(let i=0;i<n;i++){const x=rnd()*W,y=rnd()*H;
 if(weather==='rain')ctx.fillRect(x,y,1.5,9);else{ctx.beginPath();ctx.arc(x,y,1.6,0,7);ctx.fill();}}}}
 buildEntityList();
-setInterval(()=>{if(playing)flyStep(1/60);},16);
+modeLabel();
 function refreshPanels(){showInspector();}
 const _draw=draw;draw=function(){_draw();showInspector();};
+window.__FORGE_STATE__={get camMode(){return camMode;},get playing(){return playing;},get ffpos(){return ffpos.slice();},get orbit(){return JSON.parse(JSON.stringify(orbit));},get tCur(){return tCur;},get keys(){return Array.from(keysDown);}};
 draw();
 """
 
@@ -1426,10 +1442,12 @@ def build_preview_html(spec: dict) -> str:
         if has_seq
         else ""
     )
-    js = PREVIEW_JS  # SCENE is read from the embedded #scene-data JSON script tag.
-    # The JS block closes with <\/script> so the document contains exactly one
-    # literal "</script>" sequence (the Phase 0 XSS-inventory contract): the
-    # JSON data tag's. Browsers treat "<\/script>" as a normal closing tag.
+    js = PREVIEW_JS  # SCENE is embedded as a JS object literal in the same script block.
+    # Single <script>...</script> pair: SCENE is inlined via _embed_json, which
+    # escapes < > U+2028 U+2029, so scene_json can never contain a literal
+    # "</script>". The document therefore holds exactly one real script open/
+    # close pair (Phase 0 XSS-inventory contract) and node --check validates
+    # the exact browser JS.
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -1468,8 +1486,9 @@ h4{{margin:8px 0 2px}}
 <h4>playtestAssertions</h4>
 <ul>{assertion_rows or "<li>(none)</li>"}</ul>
 </div>
-<script id="scene-data" type="application/json">{scene_json}<\u002fscript>
 <script>
+"use strict";
+const SCENE={scene_json};
 {js}
 // POI / anchor teleport panel: buttons for every poi/spawn/goal/camera entity.
 (function(){{
@@ -1486,7 +1505,7 @@ panel.appendChild(b);
 }}
 if(!anchors.length){{const d=document.createElement('div');d.textContent='(no poi/spawn/goal/camera entities)';panel.appendChild(d);}}
 }})();
-<\\/script>
+</script>
 </body>
 </html>
 """
@@ -1620,6 +1639,16 @@ def cmd_render(args) -> int:
     w -= w % 2
     h -= h % 2
 
+    # Pre-validate BOTH outputs (resolve + regular-file check) before ffmpeg
+    # runs; the try/finally below guarantees no temp artifact survives a
+    # failure at any later stage (including _install_output on e.g.
+    # /proc/self/mem or a read-only directory).
+    out_abs = _resolve_write_target(args.out)
+    if not out_abs.is_absolute():
+        out_abs = Path(os.getcwd()) / out_abs
+    orig_mode = _require_regular_target(out_abs)
+    out_abs.parent.mkdir(parents=True, exist_ok=True)
+
     gif_out = None
     gif_orig_mode = None
     if args.gif_out:
@@ -1628,12 +1657,6 @@ def cmd_render(args) -> int:
             gif_out = Path(os.getcwd()) / gif_out
         gif_orig_mode = _require_regular_target(gif_out)
         gif_out.parent.mkdir(parents=True, exist_ok=True)
-
-    out_abs = _resolve_write_target(args.out)
-    if not out_abs.is_absolute():
-        out_abs = Path(os.getcwd()) / out_abs
-    orig_mode = _require_regular_target(out_abs)
-    out_abs.parent.mkdir(parents=True, exist_ok=True)
 
     ffmpeg = shutil.which("ffmpeg")
     tmp_mp4 = out_abs.parent / f"{out_abs.name}.tmp{os.getpid()}.mp4"
@@ -1680,68 +1703,77 @@ def cmd_render(args) -> int:
     if ffmpeg is None:
         raise ForgeError("ffmpeg not found on PATH (required for render-preview)")
 
-    with tempfile.TemporaryDirectory(prefix="forge_ctl_") as tmpdir:
-        tmp = Path(tmpdir)
-        for i in range(n_frames):
-            t = duration * i / n_frames
-            cam_pos, look_at = _cam_interp(seq, t, interp)
-            buf = bytearray(render_frame(data, w, h, cam_pos, look_at))
-            if args.overlay_hud:
-                draw_hud(buf, w, h, hud_lines_for(data, i, n_frames, fps))
-            (tmp / f"frame_{i:05d}.ppm").write_bytes(_ppm(w, h, bytes(buf)))
-        proc = subprocess.run(
-            [ffmpeg, *cmd],
-            cwd=tmpdir,
-            capture_output=True,
-            timeout=600,
-        )
-        if proc.returncode != 0:
+    tmp_gif: Path | None = None
+    try:
+        with tempfile.TemporaryDirectory(prefix="forge_ctl_") as tmpdir:
+            tmp = Path(tmpdir)
+            for i in range(n_frames):
+                t = duration * i / n_frames
+                cam_pos, look_at = _cam_interp(seq, t, interp)
+                buf = bytearray(render_frame(data, w, h, cam_pos, look_at))
+                if args.overlay_hud:
+                    draw_hud(buf, w, h, hud_lines_for(data, i, n_frames, fps))
+                (tmp / f"frame_{i:05d}.ppm").write_bytes(_ppm(w, h, bytes(buf)))
+            proc = subprocess.run(
+                [ffmpeg, *cmd],
+                cwd=tmpdir,
+                capture_output=True,
+                timeout=600,
+            )
+            if proc.returncode != 0:
+                tail = proc.stderr.decode("utf-8", "replace")[-800:]
+                raise ForgeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
+
+            if gif_out is not None:
+                tmp_pal = tmp / "palette.png"
+                tmp_gif = tmp / "out.gif"
+                scale_f = f"scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos"
+                pal = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-loglevel", "error",
+                        "-framerate", str(fps), "-i", "frame_%05d.ppm",
+                        "-vf", f"{scale_f},palettegen",
+                        str(tmp_pal),
+                    ],
+                    cwd=tmpdir,
+                    capture_output=True,
+                    timeout=600,
+                )
+                if pal.returncode != 0:
+                    tail = pal.stderr.decode("utf-8", "replace")[-800:]
+                    raise ForgeError(f"ffmpeg palettegen failed (exit {pal.returncode}): {tail}")
+                gif = subprocess.run(
+                    [
+                        ffmpeg, "-y", "-loglevel", "error",
+                        "-framerate", str(fps), "-i", "frame_%05d.ppm",
+                        "-i", "palette.png",
+                        "-lavfi", f"{scale_f} [x]; [x][1:v] paletteuse",
+                        str(tmp_gif),
+                    ],
+                    cwd=tmpdir,
+                    capture_output=True,
+                    timeout=600,
+                )
+                if gif.returncode != 0:
+                    tail = gif.stderr.decode("utf-8", "replace")[-800:]
+                    raise ForgeError(f"ffmpeg paletteuse failed (exit {gif.returncode}): {tail}")
+                _install_output(tmp_gif, gif_out, gif_orig_mode)
+
+            _install_output(tmp_mp4, out_abs, orig_mode)
+            size = out_abs.stat().st_size if out_abs.exists() else 0
+            if size == 0:
+                raise ForgeError(f"render produced empty output: {out_abs} (0 bytes)")
+    except BaseException:
+        # Unlink leftover temps no matter where the pipeline failed, so a bad
+        # --gif-out (e.g. /proc/self/mem) never leaves tmp_mp4 behind.
+        for leftover in (tmp_mp4, tmp_gif):
+            if leftover is None:
+                continue
             try:
-                tmp_mp4.unlink()
+                leftover.unlink()
             except OSError:
                 pass
-            tail = proc.stderr.decode("utf-8", "replace")[-800:]
-            raise ForgeError(f"ffmpeg failed (exit {proc.returncode}): {tail}")
-
-        if gif_out is not None:
-            tmp_pal = tmp / "palette.png"
-            tmp_gif = tmp / "out.gif"
-            scale_f = f"scale=trunc(iw/2)*2:trunc(ih/2)*2:flags=lanczos"
-            pal = subprocess.run(
-                [
-                    ffmpeg, "-y", "-loglevel", "error",
-                    "-framerate", str(fps), "-i", "frame_%05d.ppm",
-                    "-vf", f"{scale_f},palettegen",
-                    str(tmp_pal),
-                ],
-                cwd=tmpdir,
-                capture_output=True,
-                timeout=600,
-            )
-            if pal.returncode != 0:
-                tail = pal.stderr.decode("utf-8", "replace")[-800:]
-                raise ForgeError(f"ffmpeg palettegen failed (exit {pal.returncode}): {tail}")
-            gif = subprocess.run(
-                [
-                    ffmpeg, "-y", "-loglevel", "error",
-                    "-framerate", str(fps), "-i", "frame_%05d.ppm",
-                    "-i", "palette.png",
-                    "-lavfi", f"{scale_f} [x]; [x][1:v] paletteuse",
-                    str(tmp_gif),
-                ],
-                cwd=tmpdir,
-                capture_output=True,
-                timeout=600,
-            )
-            if gif.returncode != 0:
-                tail = gif.stderr.decode("utf-8", "replace")[-800:]
-                raise ForgeError(f"ffmpeg paletteuse failed (exit {gif.returncode}): {tail}")
-            _install_output(tmp_gif, gif_out, gif_orig_mode)
-
-    _install_output(tmp_mp4, out_abs, orig_mode)
-    size = out_abs.stat().st_size if out_abs.exists() else 0
-    if size == 0:
-        raise ForgeError(f"render produced empty output: {out_abs} (0 bytes)")
+        raise
     msg = f"OK rendered {n_frames} frames -> {out_abs} ({size} bytes)"
     if gif_out:
         msg += f", gif -> {gif_out} ({gif_out.stat().st_size} bytes)"

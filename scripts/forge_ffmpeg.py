@@ -34,6 +34,8 @@ from forge_ctl import (  # noqa: E402
     _resolve_write_target,
     _strict_ascii_int,
     _strict_choice,
+    _strict_scale,
+    _fit_scale,
     draw_hud,
     hud_lines_for,
     render_frame,
@@ -63,13 +65,7 @@ def _load_specs(paths: list) -> list:
 def _clip_geometry(spec: dict, scale: str | None) -> tuple:
     base_w, base_h = _parse_resolution(spec["sequencer"].get("resolution", "1920x1080"))
     if scale:
-        s = scale.strip()
-        if "x" in s.lower():
-            sw, sh = _parse_resolution(s)
-        else:
-            sw = int(s)
-            sh = max(2, int(round(sw * base_h / base_w)))
-        w, h = sw, sh
+        return _fit_scale(base_w, base_h, _strict_scale(scale))
     else:
         # Default 480p class matching the first clip's aspect, even dimensions.
         if base_h > base_w:

@@ -1,16 +1,20 @@
 """Phase 0.5 behavioral tests: upgraded preview, Blender bpy bridge, FFmpeg reel.
 
-Covers: offline HTML studio previewer (node --check, XSS, teleport/inspector/
-free-fly/wireframe/grid markers), deterministic blender-script (ast.parse +
-compile + code-injection + sha256 determinism), blender-mcp-plan JSON,
-render-preview upgrades (smooth interpolation, crf, HUD, AAC audio bed,
-palettegen/paletteuse GIF), compose-reel (cut/fade, ffprobe verification),
-strict flag parsing, adversarial fuzzing, symlink/relative/mode preservation.
+Covers: offline HTML studio previewer (single-script inline SCENE, node --check,
+XSS, teleport/inspector/free-fly/wireframe/grid markers, node DOM-shim camMode
+behavior), deterministic blender-script (ast.parse + compile + code-injection +
+sha256 determinism + Y-up->Z-up conversion + KIND_COLORS fallback + byte count),
+blender-mcp-plan JSON, render-preview upgrades (smooth interpolation, crf,
+5x7 HUD font/pixels, AAC audio bed, palettegen/paletteuse GIF, temp cleanup on
+--gif-out failure), compose-reel (cut/fade, ffprobe verification, strict
+--scale bounds), strict flag parsing, adversarial fuzzing,
+symlink/relative/mode preservation.
 """
 
 import ast
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -104,9 +108,19 @@ def probe(path):
 
 
 def extract_js(html: str) -> str:
-    m = re.search(r"<script>\n(.*)<\\/script>\n</body>", html, re.S)
+    # Single-script design: exactly one real <script>...</script> pair holds
+    # "use strict"; + the inlined SCENE literal + the whole preview JS.
+    m = re.search(r"<script>(.*?)</script>", html, re.S)
     assert m, "no JS block found in preview HTML"
     return m.group(1)
+
+
+def extract_scene_literal(js: str) -> dict:
+    # SCENE is inlined as a one-line JS object literal (json.dumps output with
+    # < > escaped), terminated by "};\n" before the preview JS body.
+    m = re.search(r"const SCENE=(\{.*?\});\n", js, re.S)
+    assert m, "no inlined SCENE literal found in preview JS"
+    return json.loads(m.group(1))
 
 
 def node_check(js_text: str):
@@ -115,6 +129,231 @@ def node_check(js_text: str):
         p.write_text(js_text, encoding="utf-8")
         proc = subprocess.run(["node", "--check", str(p)], capture_output=True, timeout=60)
         return proc.returncode == 0, proc.stderr.decode("utf-8", "replace")
+
+
+# Minimal DOM shim: runs the real generated preview JS under node and reports
+# observable behavior through window.__FORGE_STATE__ (the headless state bridge
+# embedded in PREVIEW_JS) plus the stub element tree.
+DOM_SHIM_JS = r""""use strict";
+const fs = require("fs");
+const vm = require("vm");
+const js = fs.readFileSync(process.argv[2], "utf8");
+
+function makeEl(id) {
+  const el = {
+    id,
+    children: [],
+    style: {},
+    dataset: {},
+    textContent: "",
+    className: "",
+    value: "0",
+    onclick: null,
+    onchange: null,
+    oninput: null,
+    appendChild(c) { this.children.push(c); return c; },
+    removeChild(c) { const i = this.children.indexOf(c); if (i >= 0) this.children.splice(i, 1); return c; },
+    addEventListener(t, fn) { (this._handlers = this._handlers || {})[t] = fn; },
+    dispatch(t, ev) { const f = this._handlers && this._handlers[t]; if (f) f(ev); },
+  };
+  Object.defineProperty(el, "firstChild", { get() { return this.children[0] || null; } });
+  Object.defineProperty(el, "lastChild", { get() { return this.children[this.children.length - 1] || null; } });
+  Object.defineProperty(el, "options", { get() { return this.children; } });
+  return el;
+}
+
+const ctx2d = {
+  fillStyle: "", strokeStyle: "", lineWidth: 1, font: "",
+  createLinearGradient() { return { addColorStop() {} }; },
+  fillRect() {}, beginPath() {}, moveTo() {}, lineTo() {}, closePath() {},
+  arc() {}, fill() {}, stroke() {}, fillText() {},
+};
+
+const canvas = makeEl("c");
+canvas.getContext = () => ctx2d;
+canvas.toDataURL = () => "data:image/png;base64,AA==";
+
+const els = { c: canvas };
+for (const id of ["tl", "play", "tn", "interp", "loopbtn", "gridbtn", "axesbtn", "wirebtn", "pathbtn", "modebtn", "snapbtn", "kindfilter", "entlist", "inspector", "poi"]) {
+  els[id] = makeEl(id);
+}
+
+const rafQueue = [];
+const listeners = {};
+const sandbox = {
+  innerWidth: 1280,
+  innerHeight: 720,
+  document: {
+    getElementById: (id) => els[id] || null,
+    createElement: (tag) => makeEl(tag),
+    createTextNode: (t) => ({ textContent: String(t) }),
+    querySelectorAll: () => [],
+  },
+  addEventListener: (t, fn) => { (listeners[t] = listeners[t] || []).push(fn); },
+  requestAnimationFrame: (fn) => { rafQueue.push(fn); return rafQueue.length; },
+};
+sandbox.window = sandbox;
+vm.createContext(sandbox);
+vm.runInContext(js, sandbox, { filename: "preview.js" });
+
+const S = sandbox.__FORGE_STATE__;
+const fire = (t, ev) => { for (const fn of (listeners[t] || [])) fn(ev); };
+const res = {};
+
+res.drawIsFunction = typeof sandbox.draw === "function";
+res.entListItems = els.entlist.children.length;
+res.poiButtons = els.poi.children.length;
+res.initialCamMode = S.camMode;
+
+// Orbit drag: mousedown on the canvas pulls a sequencer-driven scene into
+// orbit mode; mousemove must actually move the orbit camera.
+const orbitBefore = JSON.parse(JSON.stringify(S.orbit));
+canvas.dispatch("mousedown", { clientX: 100, clientY: 100 });
+fire("mousemove", { clientX: 180, clientY: 130 });
+fire("mouseup", {});
+res.afterDragCamMode = S.camMode;
+res.orbitChanged = JSON.stringify(S.orbit) !== JSON.stringify(orbitBefore);
+res.orbitThetaChanged = Math.abs(S.orbit.theta - orbitBefore.theta) > 1e-9;
+
+// Free-fly: F toggles the mode, holding W must move ffpos via the rAF loop.
+const ffBefore = S.ffpos.slice();
+fire("keydown", { code: "KeyF", key: "f" });
+res.afterFCamMode = S.camMode;
+const ffAfterF = S.ffpos.slice();
+fire("keydown", { code: "KeyW", key: "w" });
+let ts = 0;
+for (let i = 0; i < 6 && rafQueue.length > 0; i++) {
+  const fn = rafQueue.shift();
+  ts += 16.7;
+  fn(ts);
+}
+res.afterWCamMode = S.camMode;
+res.ffChangedOverall = JSON.stringify(S.ffpos) !== JSON.stringify(ffBefore);
+res.ffMovedByW = JSON.stringify(S.ffpos) !== JSON.stringify(ffAfterF);
+res.keysHeld = S.keys.slice().sort();
+res.modeBtnLabel = els.modebtn.textContent;
+
+process.stdout.write(JSON.stringify(res));
+"""
+
+
+def _extract_blender_helpers(src: str) -> dict:
+    """Exec the pure (bpy-free) helpers of a generated Blender script.
+
+    Pulls KIND_COLORS plus hex_rgb/entity_color/yup_pos/yup_scale/yup_rot_rad
+    out of the generated source via ast so their real Y-up -> Z-up behavior can
+    be unit-tested without Blender.
+    """
+    tree = ast.parse(src)
+    ns = {"math": math, "re": re}
+    wanted_funcs = {"hex_rgb", "entity_color", "yup_pos", "yup_scale", "yup_rot_rad"}
+    wanted_assigns = {"KIND_COLORS"}
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef) and node.name in wanted_funcs:
+            exec(compile(ast.Module(body=[node], type_ignores=[]), "<blender-fragment>", "exec"), ns)
+        elif isinstance(node, ast.Assign):
+            names = [t.id for t in node.targets if isinstance(t, ast.Name)]
+            if any(n in wanted_assigns for n in names):
+                exec(compile(ast.Module(body=[node], type_ignores=[]), "<blender-fragment>", "exec"), ns)
+    missing = (wanted_funcs | wanted_assigns) - set(ns)
+    assert not missing, f"generated script is missing helpers: {sorted(missing)}"
+    return ns
+
+
+@unittest.skipUnless(HAS_NODE, "node not installed")
+class TestPreviewBrowserBehavior(unittest.TestCase):
+    """R1 defect regression: the preview must actually behave in a browser.
+
+    Runs the real generated JS under node with a minimal DOM shim and checks
+    camMode transitions (initial sequencer -> orbit drag, F free-fly + held W
+    movement), entity/POI panel population, and the draw() entry point.
+    """
+
+    def test_studio_room_cam_modes_and_panels(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            html_path = Path(tmp) / "studio.html"
+            proc = run_cli("preview", str(SPECS["twin-studio"]), "--out", str(html_path))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            js = extract_js(html_path.read_text(encoding="utf-8"))
+            scene = extract_scene_literal(js)
+
+            js_path = Path(tmp) / "preview.js"
+            js_path.write_text(js, encoding="utf-8")
+            shim_path = Path(tmp) / "shim.js"
+            shim_path.write_text(DOM_SHIM_JS, encoding="utf-8")
+            proc = subprocess.run(
+                ["node", str(shim_path), str(js_path)],
+                capture_output=True, timeout=120,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            res = json.loads(proc.stdout.decode("utf-8"))
+
+            self.assertTrue(res["drawIsFunction"])
+            # Entity list and POI/anchor panel populate from the spec.
+            self.assertEqual(res["entListItems"], len(scene["entities"]))
+            self.assertGreater(res["entListItems"], 0)
+            anchor_kinds = {"poi", "spawn", "goal", "camera"}
+            expected_anchors = sum(1 for e in scene["entities"] if e["kind"] in anchor_kinds)
+            self.assertGreater(expected_anchors, 0)
+            self.assertEqual(res["poiButtons"], expected_anchors)
+            # studio-room has a sequencer: the initial mode must be 'sequencer'.
+            self.assertEqual(res["initialCamMode"], "sequencer")
+            # Orbit drag switches to 'orbit' and moves the camera.
+            self.assertEqual(res["afterDragCamMode"], "orbit")
+            self.assertTrue(res["orbitChanged"])
+            self.assertTrue(res["orbitThetaChanged"])
+            # F + held W switches to 'freefly' and moves ffpos.
+            self.assertEqual(res["afterFCamMode"], "freefly")
+            self.assertEqual(res["afterWCamMode"], "freefly")
+            self.assertTrue(res["ffChangedOverall"])
+            self.assertTrue(res["ffMovedByW"])
+            self.assertEqual(res["keysHeld"], ["f", "w"])
+            self.assertEqual(res["modeBtnLabel"], "mode: free-fly (F)")
+
+
+class TestHudFontPhase05(unittest.TestCase):
+    """R1 defect regression: the 5x7 HUD font must be a real readable bitmap."""
+
+    @classmethod
+    def setUpClass(cls):
+        sys.path.insert(0, str(REPO / "scripts"))
+        import forge_ctl as fc
+
+        cls.fc = fc
+
+    def test_every_glyph_is_7_rows_of_5_cols(self):
+        font = self.fc.HUD_FONT_5X7
+        self.assertGreater(len(font), 0)
+        for ch, glyph in font.items():
+            self.assertIsInstance(glyph, tuple, f"glyph {ch!r}")
+            self.assertEqual(len(glyph), 7, f"glyph {ch!r} must have 7 rows")
+            for row in glyph:
+                self.assertEqual(len(row), 5, f"glyph {ch!r} rows must be 5 cols")
+                self.assertTrue(set(row) <= {"#", "."}, f"glyph {ch!r} has bad chars: {row!r}")
+
+    def test_alnum_glyphs_present_and_distinct(self):
+        font = self.fc.HUD_FONT_5X7
+        alnum = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
+        seen = {}
+        for ch in alnum:
+            self.assertIn(ch, font, f"missing glyph {ch!r}")
+            seen[ch] = font[ch]
+        self.assertEqual(len(set(seen.values())), len(alnum), "A-Z/0-9 glyphs must be distinct")
+
+    def test_draw_hud_writes_bright_white_pixels(self):
+        w, h = 160, 120
+        buf = bytearray(w * h * 3)
+        self.fc.draw_hud(buf, w, h, ["ARENA 42", "T=1.50S"])
+        bright = 0
+        banner = 0
+        for i in range(0, len(buf), 3):
+            r, g, b = buf[i], buf[i + 1], buf[i + 2]
+            if r >= 240 and g >= 240 and b >= 240:
+                bright += 1
+            if (r, g, b) == (18, 22, 30):
+                banner += 1
+        self.assertGreater(bright, 0, "HUD glyphs must render as bright white pixels")
+        self.assertGreater(banner, 0, "HUD banner backdrop must be painted")
 
 
 class TestPreviewPhase05(unittest.TestCase):
@@ -142,17 +381,19 @@ class TestPreviewPhase05(unittest.TestCase):
                 "loop: on",          # loop toggle
                 "0.5x", "1x", "2x",  # playback speed
                 "fog", "rain", "snow",  # weather tints
-                "scene-data",        # embedded JSON data tag
+                "__FORGE_STATE__",    # headless-testable state bridge
             ):
                 self.assertIn(marker, html, marker)
-            # exactly one literal </script> (Phase 0 contract) and valid JSON data tag
+            # Clean single-script HTML design (R1 defect: dual SCENE scripts):
+            # exactly one <script> open tag pair, no escaped <\/script> remnants.
+            self.assertNotIn("<\\/script>", html)
+            self.assertEqual(html.count("<script"), 1)
+            self.assertEqual(html.count("<script>"), 1)
             self.assertEqual(html.count("</script>"), 1)
-            m = re.search(
-                r'<script id="scene-data" type="application/json">(.*?)</script>', html, re.S
-            )
-            self.assertIsNotNone(m)
-            data = json.loads(m.group(1))
+            # SCENE is inlined as a JS literal in that same script block.
+            data = extract_scene_literal(extract_js(html))
             self.assertEqual(data["id"], "studio-room")
+            self.assertIn("sequencer", data)
             # DOM-built UI only: no untrusted innerHTML assignment
             self.assertNotIn("innerHTML", html)
 
@@ -182,15 +423,17 @@ class TestPreviewPhase05(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, out(proc))
             html = html_path.read_text(encoding="utf-8")
             self.assertNotIn('</script><script>alert("pwned")</script>', html)
+            self.assertNotIn("<\\/script>", html)
+            self.assertEqual(html.count("<script"), 1)
             self.assertEqual(html.count("<script>"), 1)
             self.assertEqual(html.count("</script>"), 1)
-            # the JSON data tag stays parseable despite the payload
-            m = re.search(
-                r'<script id="scene-data" type="application/json">(.*?)</script>', html, re.S
-            )
-            data = json.loads(m.group(1))
+            # The inlined SCENE literal stays parseable despite the payload
+            # (_embed_json escapes < > so the payload can never close the tag).
+            js = extract_js(html)
+            data = extract_scene_literal(js)
             self.assertEqual(data["entities"][0]["tags"][0], payload)
-            ok, stderr = node_check(extract_js(html))
+            self.assertEqual(data["title"], "evil" + payload + "end")
+            ok, stderr = node_check(js)
             self.assertTrue(ok, stderr)
 
     def test_preview_rotation_in_python_renderer(self):
@@ -365,6 +608,61 @@ class TestBlenderScript(unittest.TestCase):
             self.assertEqual(proc.returncode, 1)
             self.assertIn("ERROR:", err(proc))
             self.assertIn("validation", err(proc))
+
+    def test_yup_conversion_kind_colors_and_fallback(self):
+        # R1 defect regression: Blender is Z-up while specs are Y-up. The
+        # generated script must convert positions/scales/rotations and fall
+        # back to KIND_COLORS when an entity omits a valid hex color.
+        with tempfile.TemporaryDirectory() as tmp:
+            script = Path(tmp) / "b.py"
+            proc = run_cli("blender-script", str(SPECS["twin-studio"]), "--out", str(script))
+            self.assertEqual(proc.returncode, 0, out(proc))
+            src = script.read_text(encoding="utf-8")
+            for marker in ("yup_pos", "yup_scale", "yup_rot_rad", "KIND_COLORS"):
+                self.assertIn(marker, src)
+            self.assertIn("pos = yup_pos(", src)
+            self.assertIn("scl = yup_scale(", src)
+            self.assertIn("obj.rotation_euler = yup_rot_rad(rot)", src)
+
+            # Execute the pure helpers extracted from the generated script
+            # (no bpy needed) and verify the real Y-up -> Z-up math.
+            ns = _extract_blender_helpers(src)
+            self.assertEqual(ns["yup_pos"]([1.0, 2.0, 3.0]), (1.0, -3.0, 2.0))
+            # plane scale maps to horizontal XY with unit Z (Blender planes
+            # lie in XY); other shapes map (sx, sz, sy).
+            self.assertEqual(ns["yup_scale"]([2.0, 3.0, 4.0], "plane"), (2.0, 4.0, 1.0))
+            self.assertEqual(ns["yup_scale"]([2.0, 3.0, 4.0], "box"), (2.0, 4.0, 3.0))
+            rx, ry, rz = ns["yup_rot_rad"]([90.0, 0.0, 90.0])
+            self.assertAlmostEqual(rx, math.pi / 2)
+            self.assertAlmostEqual(ry, -math.pi / 2)
+            self.assertAlmostEqual(rz, 0.0)
+            # KIND_COLORS fallback when 'color' is omitted or invalid.
+            self.assertEqual(ns["entity_color"]({"kind": "poi"}), ns["KIND_COLORS"]["poi"])
+            self.assertEqual(ns["entity_color"]({"kind": "light"}), ns["KIND_COLORS"]["light"])
+            self.assertEqual(
+                ns["entity_color"]({"kind": "weird"}), (0.67, 0.67, 0.71, 1.0)
+            )
+            self.assertEqual(
+                ns["entity_color"]({"kind": "primitive", "color": "#ff8000"}),
+                (1.0, 128 / 255.0, 0.0, 1.0),
+            )
+            self.assertEqual(
+                ns["entity_color"]({"kind": "weird", "color": "orange"}),
+                (0.67, 0.67, 0.71, 1.0),
+            )
+
+    def test_stdout_byte_count_matches_file(self):
+        # R1 defect regression: the printed byte count was len(str) chars;
+        # it must equal the real on-disk UTF-8 byte size.
+        with tempfile.TemporaryDirectory() as tmp:
+            out_path = Path(tmp) / "b.py"
+            proc = run_cli(
+                "blender-script", str(SPECS["twin-studio"]), "--out", str(out_path)
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
+            m = re.search(r"\((\d+) bytes\)", proc.stdout.decode("utf-8"))
+            self.assertIsNotNone(m, proc.stdout.decode("utf-8", "replace"))
+            self.assertEqual(int(m.group(1)), os.path.getsize(out_path))
 
 
 class TestBlenderMcpPlan(unittest.TestCase):
@@ -541,6 +839,22 @@ class TestRenderPreviewPhase05(unittest.TestCase):
             leftovers = [p.name for p in Path(tmp).iterdir() if p.name not in ("z.mp4", "z.gif")]
             self.assertEqual(leftovers, [])
 
+    @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
+    def test_gif_out_proc_self_mem_leaves_no_temp_files(self):
+        # R1 defect regression: a failing --gif-out install (os.replace into
+        # /proc/self/mem -> cross-device OSError) used to strand the temp MP4
+        # next to --out. The whole pipeline must clean up on any failure.
+        with tempfile.TemporaryDirectory() as tmp:
+            proc = run_cli(
+                "render-preview", str(SPECS["cinema-lab"]),
+                "--out", str(Path(tmp) / "x.mp4"), "--scale", "120",
+                "--max-frames", "12", "--gif-out", "/proc/self/mem",
+            )
+            self.assertEqual(proc.returncode, 1)
+            self.assertIn("ERROR:", err(proc))
+            self.assertNotIn("Traceback", out(proc))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+
 
 class TestComposeReel(unittest.TestCase):
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
@@ -639,6 +953,25 @@ class TestComposeReel(unittest.TestCase):
                     self.assertEqual(proc.returncode, 1, f"{flag} {bad!r}")
                     self.assertIn("ERROR:", err(proc))
                     self.assertNotIn("Traceback", out(proc))
+
+    def test_strict_scale_bounds(self):
+        # R1 defect regression: compose-reel --scale was unvalidated (any
+        # string slipped through to ffmpeg's scale filter).
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad in ("0", "-1", "8", "99999999", "٢٠", "1_0", " 20", "6000"):
+                proc = run_cli(
+                    "compose-reel", str(SPECS["cinema-lab"]), str(SPECS["twin-studio"]),
+                    "--out", str(Path(tmp) / "r.mp4"), "--scale", bad, "--dry-run",
+                )
+                self.assertEqual(proc.returncode, 1, bad)
+                self.assertIn("ERROR:", err(proc), bad)
+                self.assertNotIn("Traceback", out(proc), bad)
+            # Lower bound still accepts valid input.
+            proc = run_cli(
+                "compose-reel", str(SPECS["cinema-lab"]), str(SPECS["twin-studio"]),
+                "--out", str(Path(tmp) / "r.mp4"), "--scale", "16", "--dry-run",
+            )
+            self.assertEqual(proc.returncode, 0, out(proc))
 
     @unittest.skipUnless(HAS_FFMPEG, "ffmpeg not installed")
     def test_symlink_relative_mode(self):

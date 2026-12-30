@@ -32,7 +32,7 @@ python3 scripts/forge_ctl.py validate tracks/game-forge/specs/arena-dash.scene.j
 #    시퀀서 linear|smooth(Catmull-Rom) 보간 + 0.5x/1x/2x 배속 + 루프 토글, PNG 스냅샷, 날씨/안개 tint
 python3 scripts/forge_ctl.py preview tracks/twin-studio/specs/studio-room.scene.json --out /tmp/studio-room.html
 
-# 3) 시퀀서 카메라 키프레임 → 순수 Python 렌더(rotationDeg·그RID·날씨 tint 포함) → ffmpeg H.264/yuv420p MP4
+# 3) 시퀀서 카메라 키프레임 → 순수 Python 렌더(rotationDeg·그리드·날씨 tint 포함) → ffmpeg H.264/yuv420p MP4
 #    --scale은 너비 기준(16..1920, 세로는 종횡비 유지): orbit-teaser(1080x1920 세로형) 기준
 #    --scale 미지정 시 기본값 높이 480 → 270x480, --scale 480 → 480x852
 python3 scripts/forge_ctl.py render-preview tracks/cinema-lab/specs/orbit-teaser.scene.json \
@@ -56,7 +56,9 @@ python3 scripts/forge_ctl.py blender-mcp-plan tracks/cinema-lab/specs/orbit-teas
 # 6) Phase 1 Talos 전환용 결정론적 .talos IR + TypeScript 스캐폴드 (동일 입력 → 바이트 동일)
 python3 scripts/forge_ctl.py compile-talos-stub tracks/game-forge/specs/arena-dash.scene.json --out /tmp/talos-stub/
 
-# 테스트 (91건 = Phase 0 53건 + Phase 0.5 38건: 스키마 위반 거부, XSS 이스케이프, node --check JS 검증,
+# 테스트 (99건 = Phase 0 53건 + Phase 0.5 46건: 스키마 위반 거부, XSS 이스케이프, node --check JS 검증,
+#  node DOM shim 카메라 모드(sequencer→orbit 드래그·F+W free-fly) 검증, 5x7 HUD 폰트/화이트 픽셀,
+#  Blender Y-up→Z-up 변환·KIND_COLORS 폴백·바이트 수, compose-reel --scale 경계, gif-out 임시파일 정리,
 #  실제 MP4+AAC+GIF+릴 ffprobe 검증, 결정론적 bpy 스크립트(ast.parse+compile+코드 주입 퍼징),
 #  상대경로/심볼릭 링크 원자적 쓰기, 적대적 퍼징)
 python3 -m unittest discover -s tests -v
