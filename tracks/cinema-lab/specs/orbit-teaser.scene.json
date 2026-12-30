@@ -1,0 +1,90 @@
+{
+  "version": "1.0",
+  "id": "orbit-teaser",
+  "track": "cinema-lab",
+  "title": "Sunset Orbit — Vertical Teaser Short",
+  "environment": {
+    "sky": "sunset",
+    "weather": "none",
+    "ocean": true,
+    "gravity": -9.81
+  },
+  "entities": [
+    {
+      "name": "hero-orb",
+      "kind": "primitive",
+      "shape": "sphere",
+      "position": [0, 2.2, 0],
+      "scale": [1.2, 1.2, 1.2],
+      "color": "#ff9e00",
+      "physics": "static",
+      "tags": ["hero"]
+    },
+    {
+      "name": "pedestal",
+      "kind": "primitive",
+      "shape": "cylinder",
+      "position": [0, 0.5, 0],
+      "scale": [0.9, 0.5, 0.9],
+      "color": "#2b2d42",
+      "physics": "static"
+    },
+    {
+      "name": "sea-plane",
+      "kind": "primitive",
+      "shape": "plane",
+      "position": [0, 0, 0],
+      "scale": [80, 1, 80],
+      "color": "#1d3557",
+      "physics": "static",
+      "tags": ["ocean"]
+    },
+    {
+      "name": "key-light",
+      "kind": "light",
+      "position": [8, 6, -6],
+      "color": "#ffb703",
+      "tags": ["sunset-key"]
+    },
+    {
+      "name": "rim-light",
+      "kind": "light",
+      "position": [-6, 4, 8],
+      "color": "#7b2cbf",
+      "tags": ["rim"]
+    },
+    {
+      "name": "main-camera",
+      "kind": "camera",
+      "position": [0, 2.5, 8],
+      "tags": ["sequenced"]
+    }
+  ],
+  "sequencer": {
+    "durationSec": 4,
+    "fps": 24,
+    "resolution": "1080x1920",
+    "keyframes": [
+      {
+        "t": 0,
+        "cameraPos": [0, 2.4, 9],
+        "lookAt": [0, 2.2, 0]
+      },
+      {
+        "t": 1.33,
+        "cameraPos": [7.5, 3.2, 5],
+        "lookAt": [0, 2.0, 0]
+      },
+      {
+        "t": 2.67,
+        "cameraPos": [5, 4.5, -7],
+        "lookAt": [0, 2.2, 0]
+      },
+      {
+        "t": 4,
+        "cameraPos": [-6, 2.0, 7.5],
+        "lookAt": [0, 2.4, 0]
+      }
+    ]
+  }
+}

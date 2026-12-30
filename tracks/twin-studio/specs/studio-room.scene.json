@@ -1,0 +1,166 @@
+{
+  "version": "1.0",
+  "id": "studio-room",
+  "track": "twin-studio",
+  "title": "Studio Room — 10m x 8m Measured Twin",
+  "environment": {
+    "sky": "studio",
+    "weather": "none",
+    "ocean": false,
+    "gravity": -9.81
+  },
+  "entities": [
+    {
+      "name": "floor",
+      "kind": "primitive",
+      "shape": "plane",
+      "position": [0, 0, 0],
+      "scale": [10, 1, 8],
+      "color": "#c8b6a6",
+      "physics": "static",
+      "tags": ["measured"]
+    },
+    {
+      "name": "wall-north",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 1.5, -4],
+      "scale": [10, 3, 0.2],
+      "color": "#eee3d5",
+      "physics": "static"
+    },
+    {
+      "name": "wall-south",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 1.5, 4],
+      "scale": [10, 3, 0.2],
+      "color": "#eee3d5",
+      "physics": "static"
+    },
+    {
+      "name": "wall-west",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [-5, 1.5, 0],
+      "scale": [0.2, 3, 8],
+      "color": "#e6d8c3",
+      "physics": "static"
+    },
+    {
+      "name": "wall-east",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [5, 1.5, 0],
+      "scale": [0.2, 3, 8],
+      "color": "#e6d8c3",
+      "physics": "static"
+    },
+    {
+      "name": "desk",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 0.74, -3.2],
+      "scale": [2.4, 0.08, 1.0],
+      "color": "#7f5539",
+      "physics": "static",
+      "tags": ["furniture"]
+    },
+    {
+      "name": "desk-leg-left",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [-1.1, 0.35, -3.2],
+      "scale": [0.08, 0.7, 0.9],
+      "color": "#6b705c",
+      "physics": "static"
+    },
+    {
+      "name": "desk-leg-right",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [1.1, 0.35, -3.2],
+      "scale": [0.08, 0.7, 0.9],
+      "color": "#6b705c",
+      "physics": "static"
+    },
+    {
+      "name": "monitor",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 1.15, -3.4],
+      "scale": [1.1, 0.65, 0.06],
+      "color": "#22223b",
+      "physics": "static",
+      "tags": ["screen"]
+    },
+    {
+      "name": "ceiling-lamp",
+      "kind": "light",
+      "position": [0, 2.8, 0],
+      "color": "#fff1e6",
+      "tags": ["interior"]
+    },
+    {
+      "name": "window-glow",
+      "kind": "light",
+      "position": [4.6, 1.8, 0],
+      "color": "#bcd4e6",
+      "tags": ["daylight"]
+    },
+    {
+      "name": "tour-camera",
+      "kind": "camera",
+      "position": [0, 1.6, 3.5],
+      "tags": ["walkthrough"]
+    },
+    {
+      "name": "poi-entry",
+      "kind": "poi",
+      "position": [0, 1.5, 3.4],
+      "color": "#00b4d8",
+      "tags": ["tour-stop"]
+    },
+    {
+      "name": "poi-desk",
+      "kind": "poi",
+      "position": [0, 1.4, -2.6],
+      "color": "#00b4d8",
+      "tags": ["tour-stop"]
+    },
+    {
+      "name": "poi-window",
+      "kind": "poi",
+      "position": [4.2, 1.6, 0],
+      "color": "#00b4d8",
+      "tags": ["tour-stop"]
+    }
+  ],
+  "sequencer": {
+    "durationSec": 12,
+    "fps": 30,
+    "resolution": "1920x1080",
+    "keyframes": [
+      {
+        "t": 0,
+        "cameraPos": [0, 1.6, 3.4],
+        "lookAt": [0, 1.4, -3]
+      },
+      {
+        "t": 4,
+        "cameraPos": [-2.5, 1.6, 1.0],
+        "lookAt": [0, 1.2, -3.2]
+      },
+      {
+        "t": 8,
+        "cameraPos": [0, 1.6, -1.4],
+        "lookAt": [0, 1.15, -3.4]
+      },
+      {
+        "t": 12,
+        "cameraPos": [3.2, 1.6, 0.5],
+        "lookAt": [4.8, 1.8, 0]
+      }
+    ]
+  }
+}

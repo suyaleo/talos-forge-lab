@@ -19,6 +19,32 @@
 
 ---
 
+## Phase 0 CLI — `forge_ctl` (Python stdlib + 시스템 `ffmpeg` 전용)
+
+```bash
+# 1) 3개 트랙 전체 스펙 검증 (공통 스키마 엄격 검증, 위반 시 exit 1)
+python3 scripts/forge_ctl.py validate --all
+python3 scripts/forge_ctl.py validate tracks/game-forge/specs/arena-dash.scene.json --json
+
+# 2) 오프라인 단일 HTML 인터랙티브 3D 프리뷰어 생성 (CDN 불필요, 드래그 회전/줌 + 시퀀서 재생)
+python3 scripts/forge_ctl.py preview tracks/twin-studio/specs/studio-room.scene.json --out /tmp/studio-room.html
+
+# 3) 시퀀서 카메라 키프레임 → 순수 Python 렌더 → ffmpeg H.264/yuv420p MP4
+python3 scripts/forge_ctl.py render-preview tracks/cinema-lab/specs/orbit-teaser.scene.json \
+  --out /tmp/orbit-teaser.mp4 --scale 480 --max-frames 96          # 세로형: 270x480
+python3 scripts/forge_ctl.py render-preview tracks/cinema-lab/specs/orbit-teaser.scene.json --out /tmp/x.mp4 --dry-run  # 실행 계획 JSON
+
+# 4) Phase 1 Talos 전환용 결정론적 .talos IR + TypeScript 스캐폴드 (동일 입력 → 바이트 동일)
+python3 scripts/forge_ctl.py compile-talos-stub tracks/game-forge/specs/arena-dash.scene.json --out /tmp/talos-stub/
+
+# 테스트 (30건: 스키마 위반 거부, XSS 이스케이프, 실제 MP4 렌더, 결정론적 컴파일, 적대적 퍼징)
+python3 -m unittest discover -s tests -v
+```
+
+트랙별 샘플 스펙: [`tracks/game-forge/specs/arena-dash.scene.json`](tracks/game-forge/specs/arena-dash.scene.json) · [`tracks/cinema-lab/specs/orbit-teaser.scene.json`](tracks/cinema-lab/specs/orbit-teaser.scene.json) · [`tracks/twin-studio/specs/studio-room.scene.json`](tracks/twin-studio/specs/studio-room.scene.json)
+
+---
+
 ## 문서 & 계약
 
 - 통합 프로젝트 제안서 & 아키텍처: [`docs/proposal.md`](docs/proposal.md)
