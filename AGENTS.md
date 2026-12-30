@@ -9,16 +9,18 @@
 - `tracks/game-forge/` — 컨셉 A: AI 3D 미니게임 & 자동 플레이테스트
 - `tracks/cinema-lab/` — 컨셉 B: 실시간 3D 연출·Blender MCP·FFmpeg 영상 파이프라인
 - `tracks/twin-studio/` — 컨셉 C: 2D 도면/사진 → 실측 3D 워크스루·VR
-- `scripts/` — (Phase 0 확장 예정) 스펙 검증·렌더·어댑터 CLI (Python stdlib 우선)
-- `tests/` — (Phase 0 확장 예정) 스키마·CLI·파이프라인 자동화 테스트
+- `scripts/forge_ctl.py` — Phase 0 엔진 독립 CLI: `validate` / `preview` / `render-preview` / `compile-talos-stub` (Python stdlib + 시스템 `ffmpeg`)
+- `tracks/*/specs/*.scene.json` — 트랙별 실전 샘플 씬 스펙 (`validate --all` 대상)
+- `tests/test_phase0.py` — 스키마 검증·XSS 이스케이프·MP4 렌더·결정론적 컴파일·적대적 퍼징 테스트
 
 ## Verification Commands
-변경 후 아래 기본 검증을 실행합니다 (Phase 0 테스트 추가 시 `unittest` 포함):
+변경 후 아래 검증을 모두 실행합니다 (커밋·푸시 전 필수 통과 기준):
 ```bash
 python3 -m json.tool shared/schemas/scene-spec.schema.json >/dev/null
+python3 -m unittest discover -s tests -v
+python3 scripts/forge_ctl.py validate --all
 git status -sb
 ```
-*(테스트가 추가되면 `python3 -m unittest discover -s tests -v`를 필수 검증에 포함합니다.)*
 
 ## Guardrails
 - **시크릿·초대 키 커밋 절대 금지**: Talos 얼리 액세스 초대 키, 라이선스 토큰, 개인 경로(`/home/...`), `.env` 파일은 절대 커밋하지 않습니다.

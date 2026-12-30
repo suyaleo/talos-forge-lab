@@ -1,0 +1,142 @@
+{
+  "version": "1.0",
+  "id": "arena-dash",
+  "track": "game-forge",
+  "title": "Arena Dash — Parkour Gauntlet",
+  "environment": {
+    "sky": "clear-day",
+    "weather": "none",
+    "ocean": false,
+    "gravity": -9.81
+  },
+  "entities": [
+    {
+      "name": "floor",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, -0.25, 0],
+      "scale": [20, 0.5, 20],
+      "color": "#4a6741",
+      "physics": "static",
+      "tags": ["ground", "playable"]
+    },
+    {
+      "name": "wall-north",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 1.5, -10],
+      "scale": [20, 3, 0.5],
+      "color": "#8d99ae",
+      "physics": "static"
+    },
+    {
+      "name": "wall-south",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 1.5, 10],
+      "scale": [20, 3, 0.5],
+      "color": "#8d99ae",
+      "physics": "static"
+    },
+    {
+      "name": "wall-west",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [-10, 1.5, 0],
+      "scale": [0.5, 3, 20],
+      "color": "#8d99ae",
+      "physics": "static"
+    },
+    {
+      "name": "wall-east",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [10, 1.5, 0],
+      "scale": [0.5, 3, 20],
+      "color": "#8d99ae",
+      "physics": "static"
+    },
+    {
+      "name": "pillar-a",
+      "kind": "primitive",
+      "shape": "cylinder",
+      "position": [-4, 1.5, -3],
+      "scale": [0.8, 1.5, 0.8],
+      "color": "#b5838d",
+      "physics": "static"
+    },
+    {
+      "name": "pillar-b",
+      "kind": "primitive",
+      "shape": "cylinder",
+      "position": [4, 1.5, 3],
+      "scale": [0.8, 1.5, 0.8],
+      "color": "#b5838d",
+      "physics": "static"
+    },
+    {
+      "name": "moving-platform",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [0, 0.75, 0],
+      "scale": [3, 0.4, 3],
+      "color": "#e07a5f",
+      "physics": "kinematic",
+      "tags": ["hazard", "movable"]
+    },
+    {
+      "name": "crates",
+      "kind": "primitive",
+      "shape": "box",
+      "position": [6, 0.5, -6],
+      "scale": [1, 1, 1],
+      "color": "#a68a64",
+      "physics": "dynamic"
+    },
+    {
+      "name": "sun",
+      "kind": "light",
+      "position": [10, 20, 10],
+      "color": "#fff4d6",
+      "tags": ["key"]
+    },
+    {
+      "name": "player-camera",
+      "kind": "camera",
+      "position": [0, 3, -12],
+      "tags": ["gameplay"]
+    },
+    {
+      "name": "spawn",
+      "kind": "spawn",
+      "position": [0, 1, -8],
+      "color": "#38b000"
+    },
+    {
+      "name": "goal",
+      "kind": "goal",
+      "position": [0, 1.5, 8],
+      "color": "#ffd60a"
+    }
+  ],
+  "playtestAssertions": [
+    {
+      "id": "reach-goal",
+      "description": "Player can reach the goal entity from spawn within the timeout.",
+      "kind": "reach_goal",
+      "timeoutSec": 120
+    },
+    {
+      "id": "no-fall-through",
+      "description": "Player never falls through the arena floor during the run.",
+      "kind": "no_fall_through",
+      "timeoutSec": 60
+    },
+    {
+      "id": "fps-floor",
+      "description": "Headless playtester holds at least 30 FPS on the reference machine.",
+      "kind": "fps_floor",
+      "timeoutSec": 30
+    }
+  ]
+}
